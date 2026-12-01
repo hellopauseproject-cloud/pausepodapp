@@ -14,6 +14,8 @@
 //    återanslutningsförsök. De sökte igenom alla kanaler i bakgrunden, och
 //    inställningsnätet följde med bort från kanal 1 medan mobilen anslöt.
 //  - BLEDevice::setMTU(185): nätnamn och lösenord ryms i ett meddelande.
+//  - Lådan annonserar vidare medan en app är ansluten, så att en
+//    kvarhängande anslutning aldrig stänger ute telefonen.
 //  - FEL LÖSENORD SÄGS RAKT UT, i appen, på lådans skärm och på
 //    inställningssidan (som frågar lådan med /status medan den ansluter).
 //    Skälet läses ur WiFi-händelsen (staDisconnectReason).
@@ -297,6 +299,9 @@ void wifiQueueRemoveSeq(uint32_t seq) {
 
 BLECharacteristic* pCharacteristic;
 bool deviceConnected     = false;
+// Varje ny anslutning ska få hello/boxid/net/battery, också när en annan
+// redan finns (deviceConnected ändras då inte).
+volatile bool newConnection = false;
 bool lastDeviceConnected = false;
 
 static portMUX_TYPE bleValueMux = portMUX_INITIALIZER_UNLOCKED;
@@ -2148,14 +2153,23 @@ class CharCallbacks : public BLECharacteristicCallbacks {
 };
 
 class ServerCallbacks : public BLEServerCallbacks {
+  // Lådan annonserar vidare medan en app är ansluten. Annars stänger en
+  // kvarhängande anslutning (en app som laddats om eller dödats medan
+  // telefonens Bluetooth höll länken) ute varje telefon tills lådan startas
+  // om — och lådan har ingen omstartsknapp. Räknaren i biblioteket är ännu
+  // inte uppdaterad när callbackarna körs: i onDisconnect räknas den som
+  // just gick fortfarande med.
   void onConnect(BLEServer* s) {
     deviceConnected = true;
-    Serial.println("App ansluten");
+    newConnection = true;
+    Serial.printf("App ansluten (%u)\n", (unsigned)s->getConnectedCount() + 1);
+    BLEDevice::startAdvertising();
   }
   void onDisconnect(BLEServer* s) {
-    deviceConnected = false;
-    handshakeAt = 0;
-    Serial.println("App frånkopplad");
+    uint32_t left = s->getConnectedCount() > 0 ? s->getConnectedCount() - 1 : 0;
+    deviceConnected = left > 0;
+    if (!deviceConnected) handshakeAt = 0;
+    Serial.printf("App frånkopplad (%u kvar)\n", (unsigned)left);
     BLEDevice::startAdvertising();
   }
 };
@@ -3295,10 +3309,11 @@ void loop() {
     checkpoint();
   }
 
-  if (deviceConnected != lastDeviceConnected) {
-    if (deviceConnected) handshakeAt = now + HANDSHAKE_DELAY_MS;
-    lastDeviceConnected = deviceConnected;
+  if (newConnection) {
+    newConnection = false;
+    handshakeAt = now + HANDSHAKE_DELAY_MS;
   }
+  lastDeviceConnected = deviceConnected;
 
   if (handshakeAt != 0 && now >= handshakeAt) {
     handshakeAt = 0;
