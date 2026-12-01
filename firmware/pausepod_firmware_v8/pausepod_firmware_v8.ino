@@ -1,5 +1,24 @@
-// Pause Pod — firmware v8.5 (sparad som pausepod_firmware_v8.ino; originalet ligger i pausepod_firmware_v8.ino.bak)
+// Pause Pod — firmware v8.6 (sparad som pausepod_firmware_v8.ino; originalet ligger i pausepod_firmware_v8.ino.bak)
 // v8 med mjukare skärm. Allt annat är som i v8.
+//
+// NYTT I v8.6 — WIFI FRÅN APPEN.
+//  - Appen ställer in lådans WiFi över Bluetooth: wifi_begin → lådan visar en
+//    sexsiffrig kod och söker fram näten → appen skickar nätet, koden och
+//    lösenordet → lådan provar, och sparar nätet bara om det gick. Se
+//    "WiFi från appen" nedan och PAUSPOST_KONTRAKT.md för protokollet.
+//    Koden på skärmen är grinden: bara den som står vid lådan ser den.
+//  - Inställningsnätet (PausePod-XXXX) finns kvar som reserv. När en mobil
+//    anslutit till det byter skärmen till en andra QR-kod (SCAN AGAIN) som
+//    öppnar 192.168.4.1 — telefonerna öppnar inte alltid sidan själva.
+//  - ensureWifi() och startPortal() stänger av stationens egna
+//    återanslutningsförsök. De sökte igenom alla kanaler i bakgrunden, och
+//    inställningsnätet följde med bort från kanal 1 medan mobilen anslöt.
+//  - BLEDevice::setMTU(185): nätnamn och lösenord ryms i ett meddelande.
+//  - FEL LÖSENORD SÄGS RAKT UT, i appen, på lådans skärm och på
+//    inställningssidan (som frågar lådan med /status medan den ansluter).
+//    Skälet läses ur WiFi-händelsen (staDisconnectReason).
+//  - Inställningssidan sparar inte längre nätet först: den går samma väg som
+//    appen, och nätet sparas bara om anslutningen gick.
 //
 // EN LÄSARE, SDA PÅ GPIO 17. Försöket med två läsare är borta; den koden
 // ligger kvar i pausepod_firmware_v8_3_tva_lasare.ino.bak.
@@ -497,6 +516,72 @@ char          startNoticeTag[21]   = "";
 
 volatile bool wifiUp = false;
 
+// ─── WiFi från appen (v8.6) ─────────────────────────────────
+//
+// Appen ställer in nätet över Bluetooth i stället för via inställningsnätet:
+//
+//   app → wifi_begin            lådan visar en sexsiffrig kod och söker nät
+//   låda → wifi_setup:ready     koden står på skärmen
+//   låda → wifi_net:<rssi>:<öppet 0/1>:<nätnamn>   ett per nät, starkast först
+//   låda → wifi_scan_done:<antal>
+//   app → wifi_scan             sök igen
+//   app → wifi_ssid:<nätnamn>   nätet som valts (allt efter första kolonet)
+//   app → wifi_join:<kod>:<lösenord>   (allt efter andra kolonet är lösenordet)
+//   låda → wifi_result:<connecting|ok|failed|wrong_code|locked|expired|busy|no_ssid>
+//   app → wifi_cancel
+//
+// GRINDEN är koden på skärmen. Bluetooth-länken är oautentiserad, och utan
+// grind kunde vem som helst inom räckvidd peka lådan mot sitt eget nät. Tre
+// fel kod avslutar inställningen, och en ny går inte att starta på 30 s.
+//
+// LÖSENORDET går okrypterat över Bluetooth. Den som lyssnar med rätt
+// utrustning inom några meter, i just den sekunden, kan fånga det. Det är
+// samma nivå som inställningsnätet (öppet WiFi, lösenordet i klartext) — men
+// inför försäljning bör länken krypteras: BLE-parkoppling med kod
+// (LE Secure Connections, ESP_IO_CAP_OUT) där koden ovan blir parkopplingens.
+//
+// Nätet sparas BARA om anslutningen gick. Inställningssidan sparar först och
+// provar sedan, så ett felskrivet lösenord låg kvar bland de sparade näten.
+
+const unsigned long BLE_WIFI_IDLE_MS    = 300000;  // ingen fråga från appen på 5 min: avsluta
+const unsigned long BLE_WIFI_LOCK_MS    = 30000;   // efter tre fel kod
+const int           BLE_WIFI_MAX_FAILS  = 3;
+const int           BLE_NETS_MAX        = 15;
+
+struct ScanNet { char ssid[33]; int8_t rssi; uint8_t open; };
+
+bool          bleWifiActive    = false;
+char          bleWifiCode[7]   = "";
+char          bleWifiSsid[33]  = "";
+int           bleWifiFails     = 0;
+unsigned long bleWifiLastMs    = 0;    // senaste kommandot från appen
+unsigned long bleWifiLockUntil = 0;
+// 0 väntar på appen, 1 ansluter, 2 gick inte (fel lösenord?)
+int           bleWifiStage     = 0;
+
+// Sökningen och anslutningen görs i nätverks-tasken, som allt annat på nätet.
+volatile bool bleScanRequested = false;
+volatile bool bleScanDone      = false;
+ScanNet       bleNets[BLE_NETS_MAX];
+int           bleNetCount      = 0;
+int           bleNetSent       = -1;   // nästa nät att skicka; -1 = inget att skicka
+unsigned long bleNetSentAt     = 0;
+
+volatile bool bleJoinRequested = false;
+volatile bool bleJoinDone      = false;
+bool          bleJoinOk        = false;
+char          bleJoinSsid[33]  = "";
+char          bleJoinPass[65]  = "";
+
+// Kommandon från appen. onWrite körs i Bluetooth-tråden; den lägger bara
+// strängen här och loopen gör jobbet. Fyra platser räcker: appen väntar på
+// svar för varje skrivning, så fler än två ligger aldrig i kö.
+const int BLE_CMD_SLOTS = 4;
+char      bleCmdBuf[BLE_CMD_SLOTS][100];
+volatile int bleCmdHead = 0;   // skrivs av Bluetooth-tråden
+volatile int bleCmdTail = 0;   // skrivs av loopen
+static portMUX_TYPE bleCmdMux = portMUX_INITIALIZER_UNLOCKED;
+
 // ─── WiFi: sparade nät och inställningsnätet ────────────────
 //
 // Lådan kommer ihåg upp till fem nät (NVS, namnrymden "wifi"), senast
@@ -532,6 +617,12 @@ volatile bool portalActive     = false;
 volatile bool wifiNeedsSetup   = false;  // tasken: inget känt nät gick att nå
 volatile bool connectRequested = false;  // sidan: anslut nu till det nya nätet
 volatile int  wifiSetupResult  = 0;      // 0 inget, 1 ansluter, 2 klart, 3 misslyckades
+// Varför sista försöket inte gick: 0 vet inte, 1 fel lösenord, 2 nätet syns inte.
+volatile int  wifiFailReason   = 0;
+// Senaste skälet ur ARDUINO_EVENT_WIFI_STA_DISCONNECTED (sätts i setup()).
+volatile int  staDisconnectReason = 0;
+// Försöket kom från inställningssidan och inte från appen.
+bool          joinFromPortal   = false;
 char          apName[24]       = "PausePod";
 char          connectedSsid[33] = "";
 unsigned long portalStopAt     = 0;
@@ -592,10 +683,33 @@ void forgetWifiSaved() {
 }
 
 bool tryConnect(const char* ssid, const char* pass, unsigned long timeoutMs) {
+  staDisconnectReason = 0;
   WiFi.begin(ssid, pass);
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) delay(200);
   return WiFi.status() == WL_CONNECTED;
+}
+
+// Varför ett försök inte gick, ur WiFi-drivrutinens skäl. Måste läsas FÖRE
+// WiFi.disconnect(), som själv ger skälet 8 (ASSOC_LEAVE) och skriver över.
+// Talen är drivrutinens (wifi_err_reason_t); de står som tal för att namnen
+// har bytts mellan IDF-versionerna medan talen stått still.
+int classifyJoinFailure() {
+  int r = staDisconnectReason;
+  // 202 AUTH_FAIL, 15 4WAY_HANDSHAKE_TIMEOUT, 204 HANDSHAKE_TIMEOUT,
+  // 14 MIC_FAILURE, 23 802_1X_AUTH_FAILED: lösenordet stämmer inte.
+  if (r == 202 || r == 15 || r == 204 || r == 14 || r == 23) return 1;
+  // 201 NO_AP_FOUND (210–212 är dess varianter i nyare IDF): nätet syns inte,
+  // oftast för att det bara finns på 5 GHz eller ligger för långt bort.
+  if (r == 201 || (r >= 210 && r <= 212) || WiFi.status() == WL_NO_SSID_AVAIL) return 2;
+  return 0;
+}
+
+// Samma skäl i ord, för skärmen och inställningssidan.
+const char* failText(int why) {
+  if (why == 1) return "Wrong password.";
+  if (why == 2) return "Network not found.";
+  return "Didn't connect.";
 }
 
 // Letar efter alla kända nät och ansluter till det starkaste. Körs bara i
@@ -647,6 +761,10 @@ bool ensureWifi() {
     strncpy(connectedSsid, cands[best].ssid, sizeof(connectedSsid) - 1);
     Serial.printf("WiFi OK: %s (%s)\n", connectedSsid, WiFi.localIP().toString().c_str());
   } else {
+    // Sluta försöka. Annars fortsätter stationen ansluta i bakgrunden, söker
+    // igenom alla kanaler, och inställningsnätet följer med bort från kanal 1
+    // medan en mobil försöker ansluta till det. Tasken försöker igen själv.
+    WiFi.disconnect();
     Serial.printf("WiFi: kunde inte ansluta till %s\n", cands[best].ssid);
   }
   return wifiUp;
@@ -745,6 +863,19 @@ var b=document.getElementById('show'),p=document.getElementById('pass');
 b.onclick=function(){var h=p.type==='password';p.type=h?'text':'password';b.textContent=h?'Hide':'Show';};
 </script>)HTML";
 
+// Anslutningssidan: frågar /status tills lådan vet. r = wifiSetupResult,
+// why = wifiFailReason (se failText).
+const char PORTAL_POLL_SCRIPT[] PROGMEM = R"HTML(<script>
+function set(h,m){document.getElementById('h').textContent=h;document.getElementById('msg').textContent=m;}
+function poll(){fetch('/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+if(s.r==1){setTimeout(poll,1500);return;}
+if(s.r==3){set("Didn't connect",s.why==1?'Wrong password. Check it and try again.':s.why==2?"The box can't find that network. It needs 2.4 GHz.":'That didn\'t work. Try again.');
+document.getElementById('again').classList.remove('hide');return;}
+set('Connected','The box is online. You can close this page.');
+}).catch(function(){setTimeout(poll,2000);});}
+setTimeout(poll,1500);
+</script>)HTML";
+
 void sendPortalPage(const String& body) {
   String page = FPSTR(PORTAL_HEAD);
   page += body;
@@ -759,7 +890,13 @@ void handlePortalRoot() {
   body += "<p class=\"k\">WiFi setup</p><h1>Connect<br>your box</h1>";
   body += "<p>Choose the WiFi at home. The box saves your pauses through it.</p>";
   body += "<form class=\"panel\" method=\"post\" action=\"/save\">";
-  if (wifiSetupResult == 3) body += "<p class=\"note\">That didn't work. Check the password and try again.</p>";
+  if (wifiSetupResult == 3) {
+    body += "<p class=\"note\">";
+    body += wifiFailReason == 1 ? "Wrong password. Check it and try again."
+          : wifiFailReason == 2 ? "The box can't find that network. It needs 2.4 GHz."
+          : "That didn't work. Try again.";
+    body += "</p>";
+  }
 
   if (portalSsidCount > 0) {
     body += "<div class=\"f\"><label for=\"ssid\">Network</label><select id=\"ssid\" name=\"ssid\">";
@@ -793,16 +930,41 @@ void handlePortalSave() {
     portalServer.send(302, "text/plain", "");
     return;
   }
-  addWifiSaved(ssid.c_str(), pass.c_str());
-  Serial.printf("WiFi: nytt nät från sidan: %s\n", ssid.c_str());
-  wifiSetupResult = 1;
-  connectRequested = true;
+  // Samma väg som appen: nätverks-tasken provar, och loopen sparar nätet
+  // först när det gick (handleBleWifi). Förr sparades det här, före
+  // försöket, och ett felskrivet lösenord låg sedan kvar bland näten.
+  if (wifiSetupResult != 1 && !bleJoinRequested) {
+    Serial.printf("WiFi: nytt nät från sidan: %s\n", ssid.c_str());
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    strncpy(bleJoinSsid, ssid.c_str(), sizeof(bleJoinSsid) - 1);
+    bleJoinSsid[sizeof(bleJoinSsid) - 1] = 0;
+    strncpy(bleJoinPass, pass.c_str(), sizeof(bleJoinPass) - 1);
+    bleJoinPass[sizeof(bleJoinPass) - 1] = 0;
+    xSemaphoreGive(netMutex);
+    joinFromPortal = true;
+    wifiFailReason = 0;
+    wifiSetupResult = 1;
+    lastDrawnQr[0] = 0;
+    bleJoinDone = false;
+    bleJoinRequested = true;
+  }
   String body;
-  body += "<p class=\"k\">WiFi setup</p><h1>Connecting</h1>";
-  body += "<p>Look at the box. It says CONNECTED when it's done, and this page closes.</p>";
+  body += "<p class=\"k\">WiFi setup</p><h1 id=\"h\">Connecting</h1>";
+  body += "<p id=\"msg\">Look at the box too. It says CONNECTED when it's done.</p>";
   body += "<div class=\"panel\"><p class=\"small\">Network: <b style=\"color:var(--fg)\">" + htmlEscape(ssid) + "</b></p></div>";
-  body += "<p class=\"small\" style=\"margin-top:20px\">If the box shows the setup code again, the password was wrong. Scan it and try once more.</p>";
+  body += "<a id=\"again\" class=\"go hide\" href=\"/\" style=\"line-height:3.4rem;text-align:center;text-decoration:none\">Try again</a>";
+  body += FPSTR(PORTAL_POLL_SCRIPT);
   sendPortalPage(body);
+}
+
+// Sidan frågar lådan hur det gick. Svarar lådan inte (mobilen tappar nätet en
+// stund medan lådan ansluter) frågar den igen; texten om lådans skärm står
+// kvar under tiden.
+void handlePortalStatus() {
+  char buf[40];
+  snprintf(buf, sizeof(buf), "{\"r\":%d,\"why\":%d}", (int)wifiSetupResult, (int)wifiFailReason);
+  portalServer.sendHeader("Cache-Control", "no-store");
+  portalServer.send(200, "application/json", buf);
 }
 
 void handlePortalForget() {
@@ -824,6 +986,10 @@ void handlePortalOther() {
 bool portalRoutesAdded = false;
 
 void startPortal() {
+  // Ingen anslutning i bakgrunden medan nätet är uppe: den byter kanal (se
+  // ensureWifi). Nätverks-tasken letar själv i sin egen takt.
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect();
   WiFi.mode(WIFI_STA);
   scanForPortal();   // innan någon mobil hunnit ansluta
   WiFi.mode(WIFI_AP_STA);
@@ -851,6 +1017,7 @@ void startPortal() {
     portalServer.on("/", HTTP_GET, handlePortalRoot);
     portalServer.on("/save", HTTP_POST, handlePortalSave);
     portalServer.on("/forget", HTTP_POST, handlePortalForget);
+    portalServer.on("/status", HTTP_GET, handlePortalStatus);
     // Mobilernas egna kontroller (Android, iPhone, Windows): svara med en
     // omdirigering till sidan, så att de förstår att det är ett inloggningsnät.
     portalServer.on("/generate_204", handlePortalOther);
@@ -888,7 +1055,9 @@ void handlePortal() {
     portalServer.handleClient();
   }
   unsigned long now = millis();
-  if (!portalActive && wifiNeedsSetup && !wifiUp) startPortal();
+  // Ställer appen in nätet behövs inget inställningsnät — och dess sökning
+  // hade krockat med appens.
+  if (!portalActive && wifiNeedsSetup && !wifiUp && !bleWifiActive) startPortal();
   if (portalActive && wifiUp && portalStopAt == 0) portalStopAt = now + PORTAL_LINGER_MS;
   if (portalActive && portalStopAt != 0 && (long)(now - portalStopAt) >= 0) stopPortal();
   if (wifiSetupResult == 2 && wifiOkShownAt == 0) wifiOkShownAt = now;
@@ -1001,11 +1170,86 @@ void doStartNotice() {
                 (unsigned long)seq, code, response.c_str());
 }
 
+// Näten till appen: starkast först, varje namn en gång, dolda nät utelämnade.
+void doBleScan() {
+  WiFi.mode(portalActive ? WIFI_AP_STA : WIFI_STA);
+  int found = WiFi.scanNetworks();
+  ScanNet nets[BLE_NETS_MAX];
+  int n = 0;
+  for (int pass = 0; pass < found && n < BLE_NETS_MAX; pass++) {
+    int best = -1;
+    for (int i = 0; i < found; i++) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.length() == 0 || ssid.length() > 32) continue;
+      bool taken = false;
+      for (int j = 0; j < n; j++) if (ssid == nets[j].ssid) taken = true;
+      if (taken) continue;
+      if (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)) best = i;
+    }
+    if (best < 0) break;
+    strncpy(nets[n].ssid, WiFi.SSID(best).c_str(), sizeof(nets[n].ssid) - 1);
+    nets[n].ssid[sizeof(nets[n].ssid) - 1] = 0;
+    nets[n].rssi = (int8_t)WiFi.RSSI(best);
+    nets[n].open = WiFi.encryptionType(best) == WIFI_AUTH_OPEN ? 1 : 0;
+    n++;
+  }
+  WiFi.scanDelete();
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  memcpy(bleNets, nets, sizeof(ScanNet) * n);
+  bleNetCount = n;
+  xSemaphoreGive(netMutex);
+  Serial.printf("WiFi från appen: %d nät\n", n);
+}
+
+// Provar nätet appen skickade. Sparar ingenting — det gör loopen, och bara
+// om det gick.
+void doBleJoin() {
+  char ssid[33], pass[65];
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  strncpy(ssid, bleJoinSsid, sizeof(ssid));
+  strncpy(pass, bleJoinPass, sizeof(pass));
+  xSemaphoreGive(netMutex);
+  ssid[sizeof(ssid) - 1] = 0;
+  pass[sizeof(pass) - 1] = 0;
+
+  WiFi.mode(portalActive ? WIFI_AP_STA : WIFI_STA);
+  WiFi.disconnect();   // byt nät även om ett gammalt nås
+  delay(100);
+  bool ok = tryConnect(ssid, pass, 15000);
+  int why = 0;
+  if (ok) {
+    strncpy(connectedSsid, ssid, sizeof(connectedSsid) - 1);
+    Serial.printf("WiFi-inställning OK: %s (%s)\n", ssid, WiFi.localIP().toString().c_str());
+  } else {
+    int raw = staDisconnectReason;
+    why = classifyJoinFailure();   // före disconnect, som skriver över skälet
+    WiFi.disconnect();             // inga försök i bakgrunden (se ensureWifi)
+    Serial.printf("WiFi-inställning: kom inte in på %s (skäl %d: %s)\n",
+                  ssid, raw, failText(why));
+  }
+  wifiUp = ok;
+  memset(pass, 0, sizeof(pass));
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  bleJoinOk = ok;
+  wifiFailReason = why;
+  xSemaphoreGive(netMutex);
+}
+
 void netTask(void*) {
   if (!ensureWifi()) wifiNeedsSetup = true;
   unsigned long lastWifiTry = millis();
   for (;;) {
-    if (lookupRequested) {
+    if (bleJoinRequested) {
+      // Före allt annat: någon står vid lådan med appen och väntar.
+      bleJoinRequested = false;
+      doBleJoin();
+      lastWifiTry = millis();
+      bleJoinDone = true;
+    } else if (bleScanRequested) {
+      bleScanRequested = false;
+      doBleScan();
+      bleScanDone = true;
+    } else if (lookupRequested) {
       lookupRequested = false;
       doLookup();
       lookupDone = true;
@@ -1020,7 +1264,9 @@ void netTask(void*) {
       if (WiFi.status() != WL_CONNECTED) wifiUp = false;
       bool requested = connectRequested;
       unsigned long retryMs = portalActive ? PORTAL_RETRY_MS : WIFI_RETRY_MS;
-      if (requested || (!wifiUp && !phoneOnPortal() && millis() - lastWifiTry > retryMs)) {
+      // Medan appen ställer in nätet letar tasken inte själv: en sökning mitt
+      // i hade bytt kanal under appens försök.
+      if (requested || (!wifiUp && !phoneOnPortal() && !bleWifiActive && millis() - lastWifiTry > retryMs)) {
         connectRequested = false;
         lastWifiTry = millis();
         if (requested) WiFi.disconnect();   // byt till det nya nätet även om ett gammalt nås
@@ -1481,7 +1727,41 @@ void renderWifiSetup() {
   char qr[64];
   snprintf(qr, sizeof(qr), "WIFI:T:nopass;S:%s;;", apName);
   renderQrPanel(qr, "NO WIFI", "SCAN TO", "SET UP",
-                wifiSetupResult == 3 ? "Wrong password?" : "Or join the WiFi:", apName);
+                wifiSetupResult == 3 ? failText(wifiFailReason) : "Or join the WiFi:", apName);
+}
+
+// Steg två på inställningsnätet: mobilen har anslutit, men alla telefoner
+// öppnar inte sidan själva. Den här koden öppnar den i webbläsaren.
+void renderWifiOpenPage() {
+  renderQrPanel("http://192.168.4.1/", "WIFI SETUP", "SCAN", "AGAIN",
+                wifiSetupResult == 3 ? failText(wifiFailReason) : "Or open in a browser:", "192.168.4.1");
+}
+
+// WiFi från appen: koden som appen ska skriva in, i tre plus tre siffror.
+// Stage 1 = ansluter, 2 = gick inte (då står koden kvar för ett nytt försök).
+void renderWifiCode() {
+  sprite.fillSprite(BG);
+  sprite.setTextDatum(MC_DATUM);
+  if (bleWifiStage == 1) {
+    drawPauseMark(CENTER_X, 56, 40, ACCENT);
+    sprite.setFreeFont(&FreeSansBold18pt7b);
+    drawHeavy("CONNECTING", CENTER_X, 108, INK);
+    drawBody(bleWifiSsid, CENTER_X, 142, INK_2);
+    pushFrame();
+    return;
+  }
+  drawKicker("WIFI SETUP", CENTER_X, 22, HUE);
+  char shown[8];
+  snprintf(shown, sizeof(shown), "%.3s %.3s", bleWifiCode, bleWifiCode + 3);
+  sprite.setFreeFont(&FreeSansBold24pt7b);
+  drawHeavy(shown, CENTER_X, 78, INK);
+  if (bleWifiStage == 2) {
+    char line[40];
+    snprintf(line, sizeof(line), "%s Try again.", failText(wifiFailReason));
+    drawBody(line, CENTER_X, 132, HONEY);
+  }
+  else                   drawBody("Type the code in the app.", CENTER_X, 132, INK_2);
+  pushFrame();
 }
 
 // Taggen registrerades medan QR-koden stod kvar.
@@ -1590,6 +1870,14 @@ bool qrNeedsDraw(const char* key) {
 }
 
 void renderIdle() {
+  // Appen ställer in WiFi: koden går före allt annat, för någon står vid
+  // lådan och läser av den.
+  if (bleWifiActive) {
+    char key[24];
+    snprintf(key, sizeof(key), "wcode:%s:%d:%d", bleWifiCode, bleWifiStage, (int)wifiFailReason);
+    if (qrNeedsDraw(key)) renderWifiCode();
+    return;
+  }
   if (!tagPresent || tagInfo == TI_NONE) {
     if (pairedShownAt != 0) { lastDrawnQr[0] = 0; renderPaired(); return; }
     if (pairHold && pairCode[0]) {
@@ -1613,9 +1901,16 @@ void renderIdle() {
     }
     if (wifiSetupResult == 2 && wifiOkShownAt != 0) { lastDrawnQr[0] = 0; renderWifiOk(); return; }
     if (portalActive && !wifiUp) {
+      // En mobil på lådans nät: steg två, QR-koden till sidan. Inte efter
+      // att lösenordet skickats — då ska man titta på lådan, inte skanna.
+      bool phoneOn = WiFi.softAPgetStationNum() > 0 && wifiSetupResult != 1;
       char key[48];
-      snprintf(key, sizeof(key), "wifi:%s:%d", apName, wifiSetupResult == 3 ? 3 : 0);
-      if (qrNeedsDraw(key)) renderWifiSetup();
+      snprintf(key, sizeof(key), "wifi:%s:%d:%d:%d", apName, wifiSetupResult == 3 ? 3 : 0,
+               (int)wifiFailReason, phoneOn ? 1 : 0);
+      if (qrNeedsDraw(key)) {
+        if (phoneOn) renderWifiOpenPage();
+        else         renderWifiSetup();
+      }
       return;
     }
     if (wifiNoticeDue()) { lastDrawnQr[0] = 0; renderNeedsWifi(); return; }
@@ -1827,14 +2122,28 @@ void recoverCheckpoint() {
 class CharCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* c) {
     portENTER_CRITICAL(&bleValueMux);
-    String msg = c->getValue().c_str();
+    String raw = c->getValue().c_str();
     portEXIT_CRITICAL(&bleValueMux);
+    // Otrimmad i kön: ett lösenord eller nätnamn kan börja eller sluta med
+    // mellanslag. Trimmad bara för loggen.
+    String msg = raw;
     msg.trim();
-    Serial.printf("← \"%s\"\n", msg.c_str());
+    // Lösenordet ska inte stå i Serial Monitor.
+    if (msg.startsWith("wifi_join:")) Serial.println("← \"wifi_join:…\"");
+    else Serial.printf("← \"%s\"\n", msg.c_str());
     lastActivityMs = millis();   // appen vill något: väck skärmen
 
-    // Inga inkommande kommandon just nu. Karaktäristiken står kvar för
-    // wifi-inställningen, som appen ska skicka hit.
+    // Bara WiFi-inställningen (v8.6). Loopen gör jobbet; här läggs strängen
+    // bara i kön.
+    if (!raw.startsWith("wifi_") || raw.length() >= sizeof(bleCmdBuf[0])) return;
+    portENTER_CRITICAL(&bleCmdMux);
+    int next = (bleCmdHead + 1) % BLE_CMD_SLOTS;
+    if (next != bleCmdTail) {
+      strncpy(bleCmdBuf[bleCmdHead], raw.c_str(), sizeof(bleCmdBuf[0]) - 1);
+      bleCmdBuf[bleCmdHead][sizeof(bleCmdBuf[0]) - 1] = 0;
+      bleCmdHead = next;
+    }
+    portEXIT_CRITICAL(&bleCmdMux);
   }
 };
 
@@ -1880,6 +2189,203 @@ void onConnectedHandshake() {
   lastBatteryReport = millis();
   delay(20);
   sendNetStatus();
+}
+
+// ─── WiFi från appen: loopens del ───────────────────────────
+//
+// Protokollet står vid "WiFi från appen (v8.6)" längre upp. Här körs
+// kommandona, här skickas näten ett i taget, och här sparas nätet när
+// nätverks-tasken sagt att det gick.
+
+void bleWifiEnd(const char* why) {
+  if (!bleWifiActive) return;
+  bleWifiActive = false;
+  bleWifiStage  = 0;
+  bleWifiCode[0] = 0;
+  bleWifiSsid[0] = 0;
+  bleNetSent = -1;
+  lastDrawnQr[0] = 0;
+  lastActivityMs = millis();
+  Serial.printf("WiFi från appen: avslutad (%s)\n", why);
+}
+
+void bleWifiRequestScan() {
+  bleNetSent = -1;
+  bleScanDone = false;
+  bleScanRequested = true;
+}
+
+void bleWifiBegin() {
+  unsigned long now = millis();
+  // Inte mitt i en paus: då ligger telefonen i lådan, och skärmen är pausens.
+  if (phase != IDLE) { sendBLE("wifi_result:busy"); return; }
+  if (bleWifiLockUntil != 0) {
+    if ((long)(now - bleWifiLockUntil) < 0) { sendBLE("wifi_result:locked"); return; }
+    bleWifiLockUntil = 0;
+  }
+  // Pågår inställningen redan (appen öppnade skärmen igen) står samma kod
+  // kvar, och felräkningen med den.
+  if (!bleWifiActive) {
+    snprintf(bleWifiCode, sizeof(bleWifiCode), "%06lu", (unsigned long)(esp_random() % 1000000UL));
+    bleWifiFails = 0;
+    bleWifiSsid[0] = 0;
+    Serial.println("WiFi från appen: koden visas på skärmen");
+  }
+  bleWifiActive = true;
+  bleWifiStage  = 0;
+  bleWifiLastMs = now;
+  lastDrawnQr[0] = 0;
+  sendBLE("wifi_setup:ready");
+  bleWifiRequestScan();
+}
+
+// rest = "<kod>:<lösenord>"
+void bleWifiJoin(const char* rest) {
+  if (!bleWifiActive) { sendBLE("wifi_result:expired"); return; }
+  if (bleWifiStage == 1) return;   // provar redan
+  const char* colon = strchr(rest, ':');
+  bool codeOk = colon != nullptr && colon - rest == 6 && strncmp(rest, bleWifiCode, 6) == 0;
+  if (!codeOk) {
+    bleWifiFails++;
+    Serial.printf("WiFi från appen: fel kod (%d av %d)\n", bleWifiFails, BLE_WIFI_MAX_FAILS);
+    if (bleWifiFails >= BLE_WIFI_MAX_FAILS) {
+      bleWifiLockUntil = millis() + BLE_WIFI_LOCK_MS;
+      sendBLE("wifi_result:locked");
+      bleWifiEnd("tre fel kod");
+    } else {
+      sendBLE("wifi_result:wrong_code");
+    }
+    return;
+  }
+  if (!bleWifiSsid[0]) { sendBLE("wifi_result:no_ssid"); return; }
+  const char* pass = colon + 1;
+  if (strlen(pass) > 63) { sendBLE("wifi_result:failed"); return; }
+
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  strncpy(bleJoinSsid, bleWifiSsid, sizeof(bleJoinSsid) - 1);
+  bleJoinSsid[sizeof(bleJoinSsid) - 1] = 0;
+  strncpy(bleJoinPass, pass, sizeof(bleJoinPass) - 1);
+  bleJoinPass[sizeof(bleJoinPass) - 1] = 0;
+  xSemaphoreGive(netMutex);
+
+  bleWifiStage = 1;
+  lastDrawnQr[0] = 0;
+  joinFromPortal = false;
+  wifiFailReason = 0;
+  bleJoinDone = false;
+  bleJoinRequested = true;
+  sendBLE("wifi_result:connecting");
+}
+
+void handleBleWifi() {
+  // Kommandona från appen, i ordning.
+  for (;;) {
+    char cmd[sizeof(bleCmdBuf[0])];
+    bool has = false;
+    portENTER_CRITICAL(&bleCmdMux);
+    if (bleCmdTail != bleCmdHead) {
+      memcpy(cmd, bleCmdBuf[bleCmdTail], sizeof(cmd));
+      memset(bleCmdBuf[bleCmdTail], 0, sizeof(cmd));
+      bleCmdTail = (bleCmdTail + 1) % BLE_CMD_SLOTS;
+      has = true;
+    }
+    portEXIT_CRITICAL(&bleCmdMux);
+    if (!has) break;
+
+    if (bleWifiActive) bleWifiLastMs = millis();
+    if (strcmp(cmd, "wifi_begin") == 0) {
+      bleWifiBegin();
+    } else if (strcmp(cmd, "wifi_scan") == 0) {
+      if (bleWifiActive && !bleScanRequested && bleWifiStage != 1) bleWifiRequestScan();
+    } else if (strncmp(cmd, "wifi_ssid:", 10) == 0) {
+      if (bleWifiActive && bleWifiStage != 1) {
+        strncpy(bleWifiSsid, cmd + 10, sizeof(bleWifiSsid) - 1);
+        bleWifiSsid[sizeof(bleWifiSsid) - 1] = 0;
+      }
+    } else if (strncmp(cmd, "wifi_join:", 10) == 0) {
+      bleWifiJoin(cmd + 10);
+    } else if (strcmp(cmd, "wifi_cancel") == 0) {
+      bleWifiEnd("appen avbröt");
+    } else if (strcmp(cmd, "wifi_status") == 0) {
+      // Appen missade net: i handskakningen (notiser före prenumerationen
+      // tappas) och frågar igen.
+      sendNetStatus();
+    }
+    memset(cmd, 0, sizeof(cmd));   // lösenordet ska inte ligga kvar på stacken
+  }
+
+  unsigned long now = millis();
+
+  // Sökningen klar: skicka näten ett i taget, så att inga notiser tappas.
+  if (bleScanDone) {
+    bleScanDone = false;
+    if (bleWifiActive) { bleNetSent = 0; bleNetSentAt = 0; }
+  }
+  if (bleNetSent >= 0 && now - bleNetSentAt >= 25) {
+    if (!deviceConnected) {
+      bleNetSent = -1;
+    } else {
+      ScanNet n;
+      int count;
+      xSemaphoreTake(netMutex, portMAX_DELAY);
+      count = bleNetCount;
+      if (bleNetSent < count) n = bleNets[bleNetSent];
+      xSemaphoreGive(netMutex);
+      if (bleNetSent < count) {
+        sendBLE("wifi_net:%d:%d:%s", n.rssi, n.open, n.ssid);
+        bleNetSent++;
+      } else {
+        sendBLE("wifi_scan_done:%d", count);
+        bleNetSent = -1;
+      }
+      bleNetSentAt = now;
+    }
+  }
+
+  // Svaret från nätverks-tasken.
+  if (bleJoinDone) {
+    bleJoinDone = false;
+    bool ok;
+    int why;
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    ok = bleJoinOk;
+    why = wifiFailReason;
+    xSemaphoreGive(netMutex);
+    if (ok) {
+      addWifiSaved(bleJoinSsid, bleJoinPass);   // först nu: det gick
+      wifiSetupResult = 2;                      // CONNECTED på skärmen
+      if (!joinFromPortal) {
+        sendBLE("wifi_result:ok");
+        bleWifiEnd("ansluten");
+      }
+    } else if (joinFromPortal) {
+      wifiSetupResult = 3;                      // sidan och QR-skärmen säger varför
+      lastDrawnQr[0] = 0;
+    } else {
+      bleWifiStage = 2;                         // koden står kvar för ett nytt försök
+      lastDrawnQr[0] = 0;
+      sendBLE("wifi_result:%s", why == 1 ? "wrong_password" : why == 2 ? "not_found" : "failed");
+    }
+    joinFromPortal = false;
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    memset(bleJoinPass, 0, sizeof(bleJoinPass));
+    xSemaphoreGive(netMutex);
+    lastActivityMs = now;
+  }
+
+  // Inställningen slutar av sig själv. Aldrig mitt i ett försök: svaret ska
+  // hinna komma.
+  if (bleWifiActive && bleWifiStage != 1) {
+    if (!deviceConnected) {
+      bleWifiEnd("appen kopplade ner");
+    } else if (phase != IDLE) {
+      sendBLE("wifi_result:busy");
+      bleWifiEnd("en paus började");
+    } else if (now - bleWifiLastMs > BLE_WIFI_IDLE_MS) {
+      sendBLE("wifi_result:expired");
+      bleWifiEnd("tiden gick ut");
+    }
+  }
 }
 
 // ─── Locket ─────────────────────────────────────────────────
@@ -2126,7 +2632,9 @@ void handleUploads() {
   }
 
   // Ett uppslag går före — det är någon som står vid lådan och väntar.
-  if (uploadBusy || wifiQueueCount == 0 || lookupRequested) return;
+  // Likaså WiFi från appen: en uppladdning hade börjat leta efter de gamla
+  // näten mitt i inställningen.
+  if (uploadBusy || wifiQueueCount == 0 || lookupRequested || bleWifiActive) return;
   if (lastUploadTryMs != 0 && now - lastUploadTryMs < UPLOAD_RETRY_MS) return;
 
   lastUploadTryMs = now;
@@ -2588,6 +3096,7 @@ const char* sleepBlocker(unsigned long now) {
   // och tömde batteriet. Med locket stängt ställer ingen in WiFi.
   if (phoneOnPortal() && !lidClosed) return "en mobil är på WiFi-inställningsnätet";
   if (pairedShownAt != 0) return "visar HI, NAMN";
+  if (bleWifiActive) return "appen ställer in WiFi";
   return nullptr;
 }
 
@@ -2707,11 +3216,19 @@ void setup() {
   startReader();
 
   netMutex = xSemaphoreCreateMutex();
+  // Varför en anslutning föll (fel lösenord, nätet syns inte). Läses av
+  // classifyJoinFailure() efter ett försök.
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    staDisconnectReason = info.wifi_sta_disconnected.reason;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   // 10 kB räcker för TLS (NFC-koden körde samma anrop i loopTasks 8 kB), och
   // stacken tas ur internminnet — samma minne som HTTPS-anropet behöver.
   xTaskCreatePinnedToCore(netTask, "net", 10240, nullptr, 1, nullptr, 0);
 
   BLEDevice::init("PausePod");
+  // Utan egen MTU stannar förhandlingen på 23 byte (20 nyttolast), och ett
+  // wifi_net med ett långt nätnamn eller ett wifi_join med lösenord kapas.
+  BLEDevice::setMTU(185);
   BLEServer* pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
   BLEService* pService = pServer->createService(SERVICE_UUID);
@@ -2737,7 +3254,7 @@ void setup() {
   lastFrame = millis();
   startBacklightFade(BL_STEPS, BL_FADE_IN_MS);
 
-  Serial.printf("Pause Pod v8.5 redo. låda=%s ble_id=%s seq=%lu wifi-kö=%d heap=%u största block=%u\n",
+  Serial.printf("Pause Pod v8.6 redo. låda=%s ble_id=%s seq=%lu wifi-kö=%d heap=%u största block=%u\n",
                 BOX_ID, boxIdBle.c_str(), (unsigned long)nextSeq, wifiQueueCount,
                 ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
@@ -2749,6 +3266,7 @@ void loop() {
   handleLid();
   handleLookup();
   handleUploads();
+  handleBleWifi();
 
   unsigned long now = millis();
 

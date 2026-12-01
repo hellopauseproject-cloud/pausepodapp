@@ -1,8 +1,9 @@
 import { FontAwesome5 } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AppState, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { PodBoxIcon } from '../components/pod-box-icon';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
@@ -15,42 +16,37 @@ import { RoomProvider, usePalette } from '../contexts/ThemeContext';
  * Lådans läge. Ingången är PausePod-delen i Settings
  * ([app/onboarding.tsx](onboarding.tsx)), bredvid *How it works ›*.
  *
- * **Sidan är ett svar och inte en rapport.** Den som går hit har en fråga —
- * fungerar lådan? — och svaret står i ett enda ord, stort, i rummets kulör
- * när allt är bra och i `warning` när det inte är det. Allt annat på sidan
- * är detaljer under det svaret. Första versionen var en rubrik på två rader,
- * en ledtext, ett kort med en ram och två etikettrader med en förklarande
- * fotnot under — fem lager prosa för tre fakta, och ingen av dem svarade på
- * frågan förrän man läst alltihop.
+ * **Sidan svarar på en fråga och visar sedan hur den kom fram till svaret**
+ * (december 2026, på begäran — den förra var ett ensamt ord bredvid en liten
+ * låda, och det gick inte att se om Bluetooth var på eller behövdes):
  *
- * **Inget kort och ingen ram.** Ytan skiljer sig redan från bakgrunden, och
- * en ruta runt sidans enda innehåll är en andra gräns för samma kant — samma
- * regel som kretsflikens layoutspråk (*Inga kantlinjer*). Luft i stället.
+ * 1. **Lådan stort, med ett sken bakom** i rummets kulör när allt fungerar
+ *    och i `warning` när något behöver göras. Under den svaret i ett ord och
+ *    en rad om vad man gör härnäst.
+ * 2. **En panel med kedjan, uppifrån och ner:** Bluetooth → lådan → Wi-Fi
+ *    (och batteri och väntande pauser när de finns). Varje rad har en prick:
+ *    hue = fungerar, warning = gör något här, grå = vet inte än. Det första
+ *    som inte fungerar är det man ska åtgärda, och det är samma läge som
+ *    svaret ovanför.
+ * 3. **En knapp**, bara när det finns något att göra.
  *
- * **Sidan påstår aldrig något den inte vet.** Allt kommer ur lådans
- * `net`-meddelande (firmware v8.5+), som skickas vid anslutning och när
- * läget ändras. Är lådan inte ansluten över Bluetooth finns ingen uppgift
- * alls, och då säger sidan just det i stället för att visa ett gammalt läge
- * som om det gällde nu. Samma skäl som `netStatus` nollas i
- * `resetConnectionState` ([context/BLEContext.tsx](../context/BLEContext.tsx)).
+ * **Sidan påstår aldrig något den inte vet.** Allt om lådan kommer ur dess
+ * `net`-meddelande, som skickas vid anslutning och när läget ändras. Har det
+ * inte kommit frågar appen igen (`wifi_status`, firmware v8.6+); svarar
+ * lådan ändå inte står Wi-Fi som *Unknown* och sidan säger att lådans
+ * programvara är äldre. Är lådan inte ansluten står raderna under den som
+ * streck i stället för ett gammalt läge.
  *
  * **Den säger inte varför wifi inte fungerar.** Lådan vet oftast inte om det
- * är lösenordet, routern eller internet, och en gissning här hade varit
- * sämre än ingenting.
+ * är lösenordet, routern eller internet; det får man veta i inställningen.
  *
- * **Kön är ingen oro.** Att pauser väntar är hur lådan är byggd: den sparar
- * dem i flashminnet och skickar upp dem när nätet är tillbaka. Raden står
- * därför i vanligt bläck, och först från tre och uppåt — samma tröskel som
- * lådans egen NO WIFI-skärm (`WIFI_NOTICE_MIN_QUEUE` i firmware) — får den
- * `warning`.
+ * **Kön är ingen oro.** Att pauser väntar är hur lådan är byggd, så raden
+ * står bara när något väntar, och först från tre och uppåt — samma tröskel som
+ * lådans NO WIFI-skärm (`WIFI_NOTICE_MIN_QUEUE`) — får den `warning`.
  *
- * **Wifi-inställningen hör hit när den byggs**: appen skickar nätets namn
- * och lösenord till lådan över Bluetooth, så att lådans eget inställningsnät
- * kan tas bort. Knappen *Set up Wi-Fi* är platsen den ska sitta på — den
- * leder till `/pod` tills dess. Skrivningen måste grindas av något fysiskt
- * (locket öppet och en känd tagg), för BLE-länken är oautentiserad och vem
- * som helst inom räckvidd kan annars peka lådan mot sitt eget nät. Se
- * PAUSPOST_KONTRAKT.md i firmware-mappen.
+ * **Wifi-inställningen bor i [app/pod-wifi.tsx](./pod-wifi.tsx)**. Knappen
+ * finns också när lådans programvara är äldre: skärmen där säger själv att
+ * lådan behöver uppdateras.
  */
 export default function PodNetworkRoom() {
   return (
@@ -65,12 +61,19 @@ export default function PodNetworkRoom() {
 
 /** Från och med den här siffran är kön något användaren bör agera på. */
 const QUEUE_NOTICE_FROM = 3;
+/** Så länge väntar sidan på lådans `net:` innan den säger att firmwaren är äldre. */
+const NET_WAIT_MS = 5000;
+
+type Tone = 'ok' | 'warn' | 'unknown';
 
 function PodNetworkScreen() {
   const Palette = usePalette();
   const styles = useMemo(() => makeStyles(Palette), [Palette]);
   const insets = useSafeAreaInsets();
-  const { isConnected, serverBoxId, netStatus, connectToPausePod, isScanning, bluetoothProblem } = useBLEControl();
+  const {
+    isConnected, serverBoxId, netStatus, batteryPercent,
+    connectToPausePod, isScanning, bluetoothProblem,
+  } = useBLEControl();
 
   // Det enda stället appen startar Bluetooth (se context/BLEContext.tsx):
   // frågan om behörighet kommer när någon letar efter sin låda, inte vid
@@ -90,54 +93,82 @@ function PodNetworkScreen() {
     return () => sub.remove();
   }, [bluetoothProblem, connectToPausePod]);
 
-  // Ett läge, ett svar. Ordningen är sidans: det första som inte stämmer är
-  // det som står stort, så användaren aldrig får två problem att väga.
-  // Bluetooth går före allt: utan det säger NOT NEARBY något som inte är sant.
-  const state = !isConnected && bluetoothProblem === 'off'
-    ? 'btoff' as const
-    : !isConnected && bluetoothProblem === 'denied'
-    ? 'btdenied' as const
-    : !isConnected && bluetoothProblem === 'unsupported'
-    ? 'btnone' as const
-    : !isConnected
-    ? 'away' as const
-    : netStatus === null
-      ? 'old' as const
-      : !netStatus.networkSaved
-        ? 'nowifi' as const
-        : !netStatus.wifiUp
-          ? 'offline' as const
-          : 'good' as const;
+  // Ansluten men inget net: än — vänta en stund innan sidan säger att
+  // programvaran är äldre. Appen frågar lådan igen under tiden.
+  const [netWaitOver, setNetWaitOver] = useState(false);
+  useEffect(() => {
+    setNetWaitOver(false);
+    if (!isConnected) return;
+    const t = setTimeout(() => setNetWaitOver(true), NET_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [isConnected]);
 
-  // Raden under ordet finns bara när den säger något ordet inte gör, och
-  // bara ett läge klarar provet: svarar lådan inte är locket instruktionen,
-  // och det går inte att gissa sig till — radion är helt av i djupsömn, och
-  // reed-switchen är det enda som väcker den.
-  //
-  // Här stod en rad per läge — *Your pauses are safe*, *Your pod sends your
-  // pauses on its own*, *Pauses go up when it's back* — och de var tröst och
-  // mekanik snarare än upplysning. `NO SIGNAL` behöver ingen: raden
-  // `Waiting · 4 pauses` säger redan att pauserna ligger kvar, och att lådan
-  // tömmer kön själv när nätet är tillbaka är vad lådan *gör*, inte något
-  // användaren ska behöva läsa om för att känna sig trygg.
+  // Ett läge, ett svar. Det första i kedjan som inte stämmer är det som står
+  // stort — Bluetooth före lådan, lådan före Wi-Fi.
+  const state =
+    bluetoothProblem === 'off' && !isConnected ? 'btoff' as const
+    : bluetoothProblem === 'denied' && !isConnected ? 'btdenied' as const
+    : bluetoothProblem === 'unsupported' && !isConnected ? 'btnone' as const
+    : !isConnected ? (isScanning ? 'looking' as const : 'away' as const)
+    : netStatus === null ? (netWaitOver ? 'old' as const : 'reading' as const)
+    : !netStatus.networkSaved ? 'nowifi' as const
+    : !netStatus.wifiUp ? 'offline' as const
+    : 'good' as const;
+
   const COPY = {
-    // Står Bluetooth av letar appen så fort det slås på — ingen knapp behövs.
-    btoff:    { word: 'BLUETOOTH OFF', line: 'Turn it on to find your pod.' },
-    btdenied: { word: 'NO ACCESS',     line: 'Allow Bluetooth in Settings.' },
-    btnone:   { word: 'NO BLUETOOTH',  line: '' },
-    away:    { word: 'NOT NEARBY', line: 'Open the lid, stay close.' },
-    old:     { word: 'NEARBY',     line: 'Older firmware.' },
-    nowifi:  { word: 'NO WI-FI',   line: '' },
-    offline: { word: 'NO SIGNAL',  line: '' },
+    btoff:    { word: 'BLUETOOTH OFF', line: 'Turn on Bluetooth to reach your pod.' },
+    btdenied: { word: 'NO ACCESS',     line: 'Allow Bluetooth for Pause in Settings.' },
+    btnone:   { word: 'NO BLUETOOTH',  line: "This phone can't reach the pod." },
+    looking:  { word: 'LOOKING',       line: 'Open the lid to wake your pod.' },
+    away:     { word: 'NOT NEARBY',    line: 'Open the lid and stay close.' },
+    reading:  { word: 'POD FOUND',     line: 'Reading the pod…' },
+    old:      { word: 'POD FOUND',     line: "Older pod software. Wi-Fi status isn't shown." },
+    nowifi:   { word: 'NO WI-FI',      line: 'Set up Wi-Fi so the pod can save your pauses.' },
+    offline:  { word: 'NO SIGNAL',     line: "The pod can't reach its Wi-Fi." },
     // CONNECTED, samma ord som lådans egen display säger när nätet kommer
-    // upp (se renderers i .ino och *Set it up* i app/pod.tsx). Att appen och
-    // lådan säger samma sak om samma sak är värt mer än ett käckare ord.
-    good:    { word: 'CONNECTED',  line: '' },
+    // upp. Att appen och lådan säger samma sak om samma sak är värt mer än
+    // ett käckare ord.
+    good:     { word: 'CONNECTED',     line: 'Your pod is online and saves your pauses.' },
   }[state];
 
-  const loud = state === 'nowifi' || state === 'offline'
-    || state === 'btoff' || state === 'btdenied' || state === 'btnone';
+  const loud = state === 'btoff' || state === 'btdenied' || state === 'btnone'
+    || state === 'nowifi' || state === 'offline';
+  const heroColor = loud ? Palette.warning : Palette.hue;
+
+  // ── Kedjan ──
+  const bt: { value: string; tone: Tone } =
+    bluetoothProblem === 'off' ? { value: 'Off', tone: 'warn' }
+    : bluetoothProblem === 'denied' ? { value: 'Not allowed', tone: 'warn' }
+    : bluetoothProblem === 'unsupported' ? { value: 'Not available', tone: 'warn' }
+    : isConnected || isScanning ? { value: 'On', tone: 'ok' }
+    : { value: 'Needed', tone: 'unknown' };
+
+  const btBlocked = bluetoothProblem !== null && !isConnected;
+  const pod: { value: string; tone: Tone } =
+    isConnected ? { value: serverBoxId ? `Connected · ${serverBoxId}` : 'Connected', tone: 'ok' }
+    : btBlocked ? { value: '—', tone: 'unknown' }
+    : isScanning ? { value: 'Looking…', tone: 'unknown' }
+    : { value: 'Not nearby', tone: 'warn' };
+
+  const wifi: { value: string; tone: Tone } =
+    !isConnected ? { value: '—', tone: 'unknown' }
+    : netStatus === null ? { value: netWaitOver ? 'Unknown' : 'Checking…', tone: 'unknown' }
+    : !netStatus.networkSaved ? { value: 'Not set up', tone: 'warn' }
+    : !netStatus.wifiUp ? { value: 'No signal', tone: 'warn' }
+    : { value: netStatus.ssid || 'Connected', tone: 'ok' };
+
   const queued = netStatus?.queued ?? 0;
+
+  // ── Knappen ──
+  let action: { label: string; onPress: () => void; quiet?: boolean; busy?: boolean } | null = null;
+  if (state === 'btdenied') action = { label: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) };
+  else if (state === 'away') action = { label: 'Connect', onPress: connectToPausePod };
+  else if (state === 'looking') action = { label: 'Looking…', onPress: () => {}, busy: true };
+  else if (state === 'nowifi' || state === 'offline' || state === 'old') {
+    action = { label: 'Set up Wi-Fi', onPress: () => router.push('/pod-wifi' as never) };
+  } else if (state === 'good') {
+    action = { label: 'Change Wi-Fi', onPress: () => router.push('/pod-wifi' as never), quiet: true };
+  }
 
   return (
     <ScrollView
@@ -146,76 +177,60 @@ function PodNetworkScreen() {
       showsVerticalScrollIndicator={false}
     >
       <View style={styles.gutter}>
-        <TouchableOpacity
-          style={styles.backBtn}
-          onPress={() => router.back()}
-          activeOpacity={0.7}
-          accessibilityLabel="Back"
-        >
-          <FontAwesome5 name="arrow-left" size={16} color={Palette.hue} />
-        </TouchableOpacity>
-
-        <Text style={styles.title}>{'PAUSE POD\nSTATUS'}</Text>
-
-        {/* Svaret. Lådan vid sidan om, så att det syns vad ordet gäller. */}
-        <View style={styles.answer}>
-          <PodBoxIcon width={52} />
-          <View style={styles.answerText}>
-            <Text style={[styles.word, loud && { color: Palette.warning }]}>{COPY.word}</Text>
-            <Text style={styles.id}>{serverBoxId ?? 'YOUR POD'}</Text>
-          </View>
+        <View style={styles.topRow}>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => router.back()}
+            activeOpacity={0.7}
+            accessibilityLabel="Back"
+          >
+            <FontAwesome5 name="arrow-left" size={16} color={Palette.hue} />
+          </TouchableOpacity>
+          <Text style={styles.kicker}>POD AND WI-FI</Text>
+          <View style={styles.backBtn} />
         </View>
 
-        {!!COPY.line && <Text style={styles.line}>{COPY.line}</Text>}
-
-        {/* Detaljerna, bara de som finns. Nätets namn när lådan har ett, och
-            kön bara när något faktiskt väntar — "Waiting: none" är en rad som
-            säger ingenting. */}
-        {netStatus !== null && (
-          <View style={styles.facts}>
-            {!!netStatus.ssid && <Fact styles={styles} label="Wi-Fi" value={netStatus.ssid} />}
-            {queued > 0 && (
-              <Fact
-                styles={styles}
-                label="Waiting"
-                value={`${queued} ${queued === 1 ? 'pause' : 'pauses'}`}
-                tone={queued >= QUEUE_NOTICE_FROM ? Palette.warning : undefined}
-              />
-            )}
+        {/* Svaret: lådan i sitt sken, ordet och vad man gör härnäst. */}
+        <View style={styles.hero}>
+          <View style={styles.glowWrap}>
+            <Glow color={heroColor} />
+            <PodBoxIcon width={150} />
           </View>
-        )}
+          <Text style={[styles.word, { color: heroColor }]}>{COPY.word}</Text>
+          <Text style={styles.line}>{COPY.line}</Text>
+        </View>
 
-        {state === 'away' && (
+        {/* Kedjan. Det första som inte fungerar är det man åtgärdar. */}
+        <View style={styles.panel}>
+          <StatusRow styles={styles} Palette={Palette} icon="bluetooth-b" brand label="Bluetooth" {...bt} />
+          <StatusRow styles={styles} Palette={Palette} icon="box" label="Pod" {...pod} />
+          <StatusRow styles={styles} Palette={Palette} icon="wifi" label="Wi-Fi" {...wifi} last={batteryPercent === null && queued === 0} />
+          {batteryPercent !== null && (
+            <StatusRow
+              styles={styles} Palette={Palette} icon="battery-three-quarters" label="Battery"
+              value={`${batteryPercent}%`} tone={batteryPercent <= 10 ? 'warn' : 'ok'}
+              last={queued === 0}
+            />
+          )}
+          {queued > 0 && (
+            <StatusRow
+              styles={styles} Palette={Palette} icon="cloud-upload-alt" label="Waiting to upload"
+              value={`${queued} ${queued === 1 ? 'pause' : 'pauses'}`}
+              tone={queued >= QUEUE_NOTICE_FROM ? 'warn' : 'unknown'}
+              last
+            />
+          )}
+        </View>
+
+        {action && (
           <TouchableOpacity
-            style={styles.btn}
-            onPress={connectToPausePod}
-            disabled={isScanning}
+            style={[styles.btn, action.quiet && styles.btnQuiet, action.busy && styles.btnBusy]}
+            onPress={action.onPress}
+            disabled={action.busy}
             activeOpacity={0.8}
             accessibilityRole="button"
           >
-            <Text style={styles.btnText}>{isScanning ? 'Looking…' : 'Connect'}</Text>
-          </TouchableOpacity>
-        )}
-
-        {state === 'btdenied' && (
-          <TouchableOpacity
-            style={styles.btn}
-            onPress={() => Linking.openSettings().catch(() => {})}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-          >
-            <Text style={styles.btnText}>Open Settings</Text>
-          </TouchableOpacity>
-        )}
-
-        {(state === 'nowifi' || state === 'offline') && (
-          <TouchableOpacity
-            style={[styles.btn, styles.btnQuiet]}
-            onPress={() => router.push('/pod' as never)}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-          >
-            <Text style={styles.btnQuietText}>Set up Wi-Fi</Text>
+            <Text style={action.quiet ? styles.btnQuietText : styles.btnText}>{action.label}</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -223,23 +238,60 @@ function PodNetworkScreen() {
   );
 }
 
-function Fact({
+/** Ett mjukt sken bakom lådan. Svg-toning: en platt cirkel läser som en skiva. */
+function Glow({ color }: { color: string }) {
+  return (
+    <Svg width={260} height={190} style={StyleSheet.absoluteFill as any} pointerEvents="none">
+      <Defs>
+        <RadialGradient id="podGlow" cx="50%" cy="55%" rx="50%" ry="50%">
+          <Stop offset="0" stopColor={color} stopOpacity={0.34} />
+          <Stop offset="0.55" stopColor={color} stopOpacity={0.1} />
+          <Stop offset="1" stopColor={color} stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Rect x={0} y={0} width={260} height={190} fill="url(#podGlow)" />
+    </Svg>
+  );
+}
+
+function StatusRow({
   styles,
+  Palette,
+  icon,
+  brand,
   label,
   value,
   tone,
+  last,
 }: {
   styles: ReturnType<typeof makeStyles>;
+  Palette: AppPalette;
+  icon: string;
+  /** Bluetooth-märket finns bara bland Font Awesomes varumärkesikoner. */
+  brand?: boolean;
   label: string;
   value: string;
-  tone?: string;
+  tone: Tone;
+  last?: boolean;
 }) {
+  const dot = tone === 'ok' ? Palette.hue : tone === 'warn' ? Palette.warning : Palette.ink20;
   return (
-    <View style={styles.fact}>
-      <Text style={styles.factLabel}>{label}</Text>
-      <Text style={[styles.factValue, tone ? { color: tone } : null]} numberOfLines={1}>
+    <View
+      style={[styles.row, !last && styles.rowDivider]}
+      accessible
+      accessibilityLabel={`${label}: ${value}`}
+    >
+      <View style={styles.rowIcon}>
+        <FontAwesome5 name={icon} size={14} color={Palette.hue} brand={brand} />
+      </View>
+      <Text style={styles.rowLabel}>{label}</Text>
+      <Text
+        style={[styles.rowValue, tone === 'warn' && { color: Palette.warning }, tone === 'unknown' && { color: Palette.textTertiary }]}
+        numberOfLines={1}
+      >
         {value}
       </Text>
+      <View style={[styles.dot, { backgroundColor: dot }]} />
     </View>
   );
 }
@@ -247,32 +299,42 @@ function Fact({
 const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   gutter: { paddingHorizontal: Spacing.xl },
-  backBtn: { alignSelf: 'flex-start', paddingVertical: 12, paddingRight: 12, marginBottom: 4 },
-  title: {
-    fontSize: 30, lineHeight: 34, fontWeight: '900', letterSpacing: -0.4,
-    color: Palette.textPrimary,
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backBtn: { width: 44, height: 44, justifyContent: 'center' },
+  kicker: { ...Palette.eyebrow, textAlign: 'center' },
+
+  hero: { alignItems: 'center', marginTop: 12 },
+  glowWrap: { width: 260, height: 190, alignItems: 'center', justifyContent: 'center' },
+  word: {
+    fontSize: 32, lineHeight: 36, fontWeight: '900', letterSpacing: -0.4,
+    textAlign: 'center', marginTop: 4,
   },
-  answer: { flexDirection: 'row', alignItems: 'center', gap: Spacing.lg, marginTop: 36 },
-  answerText: { flex: 1 },
-  // Svaret är display och ska läsas före allt annat på sidan — därför
-  // rummets kulör och inte brödtextens bläck.
-  word: { fontSize: 28, lineHeight: 32, fontWeight: '900', color: Palette.hue },
-  id: { ...Palette.eyebrow, marginTop: 4 },
   line: {
-    fontSize: 16, lineHeight: 24, color: Palette.textSecondary, marginTop: Spacing.md,
+    fontSize: 16, lineHeight: 23, color: Palette.textSecondary,
+    textAlign: 'center', marginTop: Spacing.sm, maxWidth: 300,
   },
-  facts: { marginTop: 36 },
-  fact: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingVertical: Spacing.md, borderTopWidth: 1, borderTopColor: Palette.ink08,
-    gap: Spacing.md,
+
+  panel: {
+    marginTop: 36, backgroundColor: Palette.surface, borderRadius: Radius.xl,
+    borderWidth: 1, borderColor: Palette.ink08, paddingHorizontal: Spacing.lg,
   },
-  factLabel: { fontSize: 15, color: Palette.textSecondary },
-  factValue: { fontSize: 15, fontWeight: '600', color: Palette.textPrimary, flexShrink: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, paddingVertical: 15 },
+  rowDivider: { borderBottomWidth: 1, borderBottomColor: Palette.ink08 },
+  rowIcon: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: Palette.hueTint,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  rowLabel: { fontSize: 15, color: Palette.textSecondary },
+  rowValue: {
+    flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '600', color: Palette.textPrimary,
+  },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+
   btn: {
-    marginTop: 36, backgroundColor: Palette.accent, borderRadius: Radius.pill,
-    paddingVertical: 14, alignItems: 'center',
+    marginTop: 28, backgroundColor: Palette.accent, borderRadius: Radius.pill,
+    paddingVertical: 15, alignItems: 'center',
   },
+  btnBusy: { opacity: 0.5 },
   btnText: { fontSize: 15, fontWeight: '600', color: Palette.onAccent },
   btnQuiet: { backgroundColor: 'transparent', borderWidth: 1, borderColor: Palette.ink20 },
   btnQuietText: { fontSize: 15, fontWeight: '600', color: Palette.hue },

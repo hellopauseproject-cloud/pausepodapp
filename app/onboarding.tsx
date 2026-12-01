@@ -16,8 +16,13 @@ import DismissKeyboardView from './components/DismissKeyboardView';
 /** Lådan går inte att köpa än: PausePod-rutan visar en försmak i stället för
  *  inställningarna (taggar, Wi-Fi), under rubriken COMING SOON. `false` ger
  *  tillbaka rutan som den var. En falsk oskärpa över inställningarna prövades
- *  och föll: den var ful. */
-const POD_COMING_SOON = true;
+ *  och föll: den var ful.
+ *
+ *  AV i branchen wifi-via-app, så att *Pod and Wi-Fi* går att nå medan
+ *  lådans WiFi-inställning provas (`!__DEV__` räckte inte: dev-byggen kan
+ *  köra utan dev-läge). SÄTT TILLBAKA `true` innan något släpps till
+ *  testare, om lådan inte säljs än. */
+const POD_COMING_SOON = false;
 
 // Ribbonens toner, samma som Global Pause-raden (components/global-pause-line.tsx),
 // och dess mörka navy som text. Inte palettstyrda: ribbonen ser likadan ut i
