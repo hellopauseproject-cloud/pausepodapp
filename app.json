@@ -2,7 +2,7 @@
   "expo": {
     "name": "PausePod",
     "slug": "Pause-app",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pauseapp",
@@ -67,6 +67,7 @@
         "android.permission.ACTIVITY_RECOGNITION"
       ],
       "package": "com.pausepod.app",
+      "versionCode": 4,
       "googleServicesFile": "./google-services.json"
     },
     "web": {
@@ -129,7 +130,16 @@
           "microphonePermission": "PausePod needs the microphone so you can send friends voice and video support."
         }
       ],
-      "expo-apple-authentication"
+      "expo-apple-authentication",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
