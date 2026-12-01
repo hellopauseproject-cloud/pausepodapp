@@ -1041,7 +1041,7 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
 | app → låda | `wifi_scan` | Sök igen. |
 | app → låda | `wifi_ssid:<nätnamn>` | Det valda nätet. Eget meddelande, så att både namn och lösenord kan innehålla kolon. |
 | app → låda | `wifi_join:<kod>:<lösenord>` | Koden är alltid sex siffror; allt efter den är lösenordet (tomt för öppna nät). |
-| låda → app | `wifi_result:<…>` | `connecting`, `ok`, `failed` (kom inte in — koden står kvar), `wrong_code`, `locked` (tre fel kod; ny inställning först om 30 s), `expired` (5 min utan kommando), `busy` (en paus pågår), `no_ssid`. |
+| låda → app | `wifi_result:<…>` | `connecting`, `ok`, `wrong_password`, `not_found` (nätet syns inte, oftast 5 GHz), `failed` (kom inte in av annat skäl) — i alla tre står koden kvar — `wrong_code`, `locked` (tre fel kod; ny inställning först om 30 s), `expired` (5 min utan kommando), `busy` (en paus pågår), `no_ssid`. |
 | app → låda | `wifi_cancel` | Lådans skärm går tillbaka. Skickas när skärmen lämnas. |
 
 - **Koden på lådans skärm är grinden.** Länken är oautentiserad. "Locket
@@ -1053,8 +1053,14 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
   BLE-parkoppling (LE Secure Connections, lådan visar parkopplingskoden).
   Det kräver att BLE-säkerheten provas på riktig hårdvara: API:t skiljer
   sig mellan arduino-esp32 3.2 och 3.3.
-- **Nätet sparas bara om anslutningen gick** — till skillnad från
-  inställningssidan, som sparar först.
+- **Nätet sparas bara om anslutningen gick**, också från inställningssidan
+  (som förr sparade först, så att ett felskrivet lösenord låg kvar).
+- **Fel lösenord sägs rakt ut**: lådan läser skälet ur WiFi-drivrutinens
+  frånkopplingshändelse (`classifyJoinFailure()`), och appen, lådans skärm
+  och inställningssidan säger *Wrong password* respektive *Network not
+  found*. Sidan frågar lådan med `/status` medan den ansluter.
+- **Lådans inställningar syns i dev-builds** (`POD_COMING_SOON = !__DEV__` i
+  app/onboarding.tsx), så att *Pod and Wi-Fi* går att nå innan lådan säljs.
 - **Text går genom UTF-8** (`textToBase64`/`base64ToText`). `atob` rakt av
   gjorde nätnamn med å, ä, ö fel, också i `net:`.
 - Lådan sätter sin MTU till 185 (`BLEDevice::setMTU`); utan den kapades

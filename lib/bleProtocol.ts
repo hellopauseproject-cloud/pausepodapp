@@ -23,10 +23,12 @@ export type BoxPhase = 'idle' | 'active' | 'respite';
 
 /** Lådans svar på ett WiFi-försök från appen (firmware v8.6+). */
 export type WifiResult =
-  | 'connecting' | 'ok' | 'failed' | 'wrong_code' | 'locked' | 'expired' | 'busy' | 'no_ssid';
+  | 'connecting' | 'ok' | 'failed' | 'wrong_password' | 'not_found'
+  | 'wrong_code' | 'locked' | 'expired' | 'busy' | 'no_ssid';
 
 const WIFI_RESULTS: WifiResult[] = [
-  'connecting', 'ok', 'failed', 'wrong_code', 'locked', 'expired', 'busy', 'no_ssid',
+  'connecting', 'ok', 'failed', 'wrong_password', 'not_found',
+  'wrong_code', 'locked', 'expired', 'busy', 'no_ssid',
 ];
 
 export type BoxMessage =

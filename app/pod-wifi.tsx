@@ -159,8 +159,14 @@ function PodWifiScreen() {
   }
 
   // Det lådan svarade på förra försöket, ovanför formuläret.
-  const notice = status === 'failed'
-    ? "Didn't connect. Check the password."
+  // Lådan läser skälet ur WiFi-drivrutinen (firmware v8.6): fel lösenord och
+  // ett nät som inte syns sägs rakt ut, allt annat är *Didn't connect*.
+  const notice = status === 'wrong_password'
+    ? 'Wrong password. Try again.'
+    : status === 'not_found'
+    ? "The pod can't find that network. It needs 2.4 GHz."
+    : status === 'failed'
+    ? "Didn't connect. Try again."
     : status === 'wrong_code'
       ? "Wrong code. Check the pod's screen."
       : status === 'no_ssid'
