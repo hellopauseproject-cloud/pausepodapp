@@ -1043,6 +1043,7 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
 | app → låda | `wifi_join:<kod>:<lösenord>` | Koden är alltid sex siffror; allt efter den är lösenordet (tomt för öppna nät). |
 | låda → app | `wifi_result:<…>` | `connecting`, `ok`, `wrong_password`, `not_found` (nätet syns inte, oftast 5 GHz), `failed` (kom inte in av annat skäl) — i alla tre står koden kvar — `wrong_code`, `locked` (tre fel kod; ny inställning först om 30 s), `expired` (5 min utan kommando), `busy` (en paus pågår), `no_ssid`. |
 | app → låda | `wifi_cancel` | Lådans skärm går tillbaka. Skickas när skärmen lämnas. |
+| app → låda | `wifi_status` | Lådan skickar `net:` igen. Appen frågar om inget `net:` kommit 2,5 s efter anslutningen — notiser före prenumerationen tappas. |
 
 - **Koden på lådans skärm är grinden.** Länken är oautentiserad. "Locket
   öppet och en känd tagg" var första tanken och föll: lådan behöver nätet
@@ -1188,8 +1189,11 @@ Protokollet och reglerna för pausposter bor i
   så att det överlever ett skärmbyte. [app/pausing.tsx](app/pausing.tsx)
   dispatchar, `app/_layout.tsx` läser `phase === 'ended'`.
 - [app/pod-network.tsx](app/pod-network.tsx) — lådans nätverksstatus, nådd
-  via *Pod and Wi-Fi ›* i Settings. Den säger aldrig något den inte vet och
-  aldrig *varför* wifi inte fungerar. *Set up Wi-Fi* / *Change Wi-Fi*
+  via *Pod and Wi-Fi ›* i Settings: lådan i ett sken (rummets kulör eller
+  `warning`), svaret i ett ord, och en panel med kedjan Bluetooth → lådan →
+  Wi-Fi (plus batteri och väntande pauser), så att det syns om Bluetooth är
+  på eller behövs (december 2026, på begäran). Den säger aldrig något den
+  inte vet och aldrig *varför* wifi inte fungerar. *Set up Wi-Fi* / *Change Wi-Fi*
   leder till [app/pod-wifi.tsx](app/pod-wifi.tsx), där nätet ställs in
   över Bluetooth.
 - [lib/notifications.ts](lib/notifications.ts) — enda stället som rör

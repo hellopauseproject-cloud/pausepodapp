@@ -135,6 +135,8 @@ export function parseBoxMessage(raw: string): BoxMessage | null {
 export const encodeWifiBegin = () => 'wifi_begin';
 export const encodeWifiScan = () => 'wifi_scan';
 export const encodeWifiCancel = () => 'wifi_cancel';
+/** Be lådan skicka `net:` igen (v8.6+). Handskakningens kan ha tappats. */
+export const encodeWifiStatus = () => 'wifi_status';
 export const encodeWifiSsid = (ssid: string) => `wifi_ssid:${ssid}`;
 export const encodeWifiJoin = (code: string, password: string) => `wifi_join:${code}:${password}`;
 

@@ -24,6 +24,7 @@ import {
   encodeWifiJoin,
   encodeWifiScan,
   encodeWifiSsid,
+  encodeWifiStatus,
   parseBoxMessage,
   textToBase64,
   type WifiResult,
@@ -81,6 +82,8 @@ const WIFI_SETUP_IDLE: WifiSetupState = { status: 'idle', networks: [], scanning
 const WIFI_BEGIN_TIMEOUT_MS = 6000;
 /** Lådan provar i 15 s; svarar den inte alls efter det har något gått fel. */
 const WIFI_JOIN_TIMEOUT_MS = 30_000;
+/** Har inget `net:` kommit så här länge efter anslutningen frågar appen igen. */
+const NET_STATUS_RETRY_MS = 2500;
 
 export const BLEControlContext = createContext<{
   connectToPausePod: () => void;
@@ -125,6 +128,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
   const [wifiSetup, setWifiSetup] = useState<WifiSetupState>(WIFI_SETUP_IDLE);
   const deviceRef = useRef<Device | null>(null);
   const wifiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const netSeenRef = useRef(false);
 
   const clearWifiTimer = () => {
     if (wifiTimerRef.current) clearTimeout(wifiTimerRef.current);
@@ -350,6 +354,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
                       setServerBoxId(parsed.serverBoxId);
                       break;
                     case 'net':
+                      netSeenRef.current = true;
                       setNetStatus({
                         wifiUp: parsed.wifiUp,
                         networkSaved: parsed.networkSaved,
@@ -369,6 +374,17 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
                   }
                 }
               );
+
+              // Lådan skickar net: direkt vid anslutning, men en notis som
+              // kommer före prenumerationen tappas. Har den inte kommit efter
+              // en stund frågar appen igen (firmware v8.6+; äldre ignorerar
+              // frågan, och sidan säger då att firmwaren är äldre).
+              netSeenRef.current = false;
+              setTimeout(() => {
+                if (!netSeenRef.current && deviceRef.current === connected) {
+                  writeToBox(encodeWifiStatus()).catch(() => {});
+                }
+              }, NET_STATUS_RETRY_MS);
 
               // En stängd låda kan dämpa signalen tillräckligt för att tappa
               // länken helt utan att appen annars märker det — utan den här

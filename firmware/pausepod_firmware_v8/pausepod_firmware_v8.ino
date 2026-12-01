@@ -2306,6 +2306,10 @@ void handleBleWifi() {
       bleWifiJoin(cmd + 10);
     } else if (strcmp(cmd, "wifi_cancel") == 0) {
       bleWifiEnd("appen avbröt");
+    } else if (strcmp(cmd, "wifi_status") == 0) {
+      // Appen missade net: i handskakningen (notiser före prenumerationen
+      // tappas) och frågar igen.
+      sendNetStatus();
     }
     memset(cmd, 0, sizeof(cmd));   // lösenordet ska inte ligga kvar på stacken
   }
