@@ -1059,8 +1059,9 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
   frånkopplingshändelse (`classifyJoinFailure()`), och appen, lådans skärm
   och inställningssidan säger *Wrong password* respektive *Network not
   found*. Sidan frågar lådan med `/status` medan den ansluter.
-- **Lådans inställningar syns i dev-builds** (`POD_COMING_SOON = !__DEV__` i
-  app/onboarding.tsx), så att *Pod and Wi-Fi* går att nå innan lådan säljs.
+- **`POD_COMING_SOON` är `false` i branchen `wifi-via-app`** (app/onboarding.tsx),
+  så att *Pod and Wi-Fi* går att nå medan WiFi-inställningen provas. Sätt
+  tillbaka `true` innan en version når testare, om lådan inte säljs än.
 - **Text går genom UTF-8** (`textToBase64`/`base64ToText`). `atob` rakt av
   gjorde nätnamn med å, ä, ö fel, också i `net:`.
 - Lådan sätter sin MTU till 185 (`BLEDevice::setMTU`); utan den kapades
