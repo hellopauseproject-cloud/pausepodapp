@@ -262,7 +262,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
     // Står Bluetooth av ligger lyssnaren kvar och skanningen startar av sig
     // själv när den slås på. Nekad eller saknad kommer aldrig att ändras
     // medan appen är framme, så då släpps spärren och Connect frågar om.
-    const stateSub = manager.onStateChange((state) => {
+    const stateSub = manager.onStateChange(async (state) => {
       if (state === 'PoweredOff') {
         setBluetoothProblem('off');
         return;
@@ -288,6 +288,20 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
         // svara "Cannot start scanning operation" på nästa startDeviceScan.
         try { manager.stopDeviceScan(); } catch {}
 
+        // En anslutning från förra appinstansen (en omladdning i Metro, en
+        // app som dödades) lever kvar i telefonens Bluetooth-stack. Lådan tar
+        // bara en anslutning och slutar annonsera medan den har en, så
+        // skanningen hittar ingenting och sidan säger NOT NEARBY med lådan
+        // bredvid sig. Släpp den först.
+        try {
+          const stale = await manager.connectedDevices([SERVICE_UUID]);
+          for (const d of stale) {
+            console.log('BLE: Släpper kvarlämnad anslutning', d.id);
+            try { await manager.cancelDeviceConnection(d.id); } catch {}
+          }
+          if (stale.length > 0) track('box_stale_connection_released', { count: stale.length });
+        } catch {}
+
         const scanTimeout = setTimeout(() => {
           try { manager.stopDeviceScan(); } catch {}
           track('box_scan_timed_out');
@@ -307,7 +321,11 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
             return;
           }
 
-          if (device?.name === 'PausePod') {
+          if (
+            device?.name === 'PausePod' ||
+            device?.localName === 'PausePod' ||
+            device?.serviceUUIDs?.some((u) => u.toLowerCase() === SERVICE_UUID)
+          ) {
             clearTimeout(scanTimeout);
             manager.stopDeviceScan();
             setIsScanning(false);
