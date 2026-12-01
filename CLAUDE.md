@@ -1067,6 +1067,13 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
   gjorde nätnamn med å, ä, ö fel, också i `net:`.
 - Lådan sätter sin MTU till 185 (`BLEDevice::setMTU`); utan den kapades
   långa nätnamn och lösenord.
+- **Lådan annonserar vidare medan en app är ansluten** (`onConnect` i
+  `.ino`), och varje ny anslutning får sin egen handskakning
+  (`newConnection`). Förr slutade den synas vid första anslutningen, så en
+  kvarhängande länk — en app som laddats om i Metro eller dödats — gav *Pod
+  not nearby* med lådan bredvid, och lådan har ingen omstartsknapp. Appen
+  släpper dessutom sina egna kvarlämnade anslutningar innan den skannar
+  (`connectedDevices` i BLEContext).
 - Inställningsnätet (`PausePod-XXXX`, sidan på 192.168.4.1) står kvar som
   reserv. När en mobil anslutit till det byter lådans skärm till en andra
   QR-kod, **SCAN AGAIN**, som öppnar sidan — telefonerna gör det inte alltid
