@@ -136,11 +136,10 @@ någonsin sparats står det `SET UP WIFI` i stället. Finns i firmware v8.4 som
 
 Villkoret räknar pauser och inte tid, eftersom lådan inte har någon klocka.
 
-**I steg 4 byts texten mot en QR-kod** som djuplänkar till wifi-inställningen
-för just den här lådan, med `box_id` i länken. Lådan ritar redan QR-koder i
-registreringsflödet, så det är samma kod med en annan länk. Skälet att vänta
-är att koden måste leda till en skärm i appen som inte finns än, och att det
-är samma arbete som wifi-över-Bluetooth.
+Sedan v8.6 stämmer texten: wifi-inställningen finns i appen
+(`app/pod-wifi.tsx`), över Bluetooth. Protokollet står i CLAUDE.md under
+*Protokoll — WiFi från appen* och i .ino-filen under "WiFi från appen".
+QR-koden som djuplänk är inte byggd; texten räcker så länge appen är vägen.
 
 ## Det här tas bort i firmware när kontraktet är på plats
 

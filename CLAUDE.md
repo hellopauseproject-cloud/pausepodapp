@@ -1024,7 +1024,50 @@ Gäller bara appens pauser. Under en NFC-paus säger lådan `idle` och inget mer
 
 `touch_begin`/`touch_end` skickas inte längre.
 
-## Protokoll — Appen → Lådan (write)
+## Protokoll — WiFi från appen (v8.6+)
+
+Det enda appen skriver till lådan sedan v8.5. Skärmen är
+[app/pod-wifi.tsx](app/pod-wifi.tsx), nådd från *Set up Wi-Fi* / *Change
+Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
+[context/BLEContext.tsx](context/BLEContext.tsx), textformaten i
+[lib/bleProtocol.ts](lib/bleProtocol.ts).
+
+| Riktning | Meddelande | Betydelse |
+|---|---|---|
+| app → låda | `wifi_begin` | Lådan (bara i `IDLE`) visar en sexsiffrig kod och söker nät. Pågår inställningen redan står samma kod kvar. |
+| låda → app | `wifi_setup:ready` | Koden står på skärmen. Kommer inget svar på 6 s är firmwaren äldre (`unsupported`). |
+| låda → app | `wifi_net:<rssi>:<öppet 0/1>:<nätnamn>` | Ett per nät, starkast först, högst 15. Namnet sist, kan innehålla kolon. |
+| låda → app | `wifi_scan_done:<antal>` | Listan är komplett. |
+| app → låda | `wifi_scan` | Sök igen. |
+| app → låda | `wifi_ssid:<nätnamn>` | Det valda nätet. Eget meddelande, så att både namn och lösenord kan innehålla kolon. |
+| app → låda | `wifi_join:<kod>:<lösenord>` | Koden är alltid sex siffror; allt efter den är lösenordet (tomt för öppna nät). |
+| låda → app | `wifi_result:<…>` | `connecting`, `ok`, `failed` (kom inte in — koden står kvar), `wrong_code`, `locked` (tre fel kod; ny inställning först om 30 s), `expired` (5 min utan kommando), `busy` (en paus pågår), `no_ssid`. |
+| app → låda | `wifi_cancel` | Lådans skärm går tillbaka. Skickas när skärmen lämnas. |
+
+- **Koden på lådans skärm är grinden.** Länken är oautentiserad. "Locket
+  öppet och en känd tagg" var första tanken och föll: lådan behöver nätet
+  för att fråga servern om taggen, så den grinden gick aldrig att passera
+  när den behövdes.
+- **Lösenordet går okrypterat över Bluetooth.** Samma nivå som lådans öppna
+  inställningsnät, men inför försäljning bör länken krypteras med
+  BLE-parkoppling (LE Secure Connections, lådan visar parkopplingskoden).
+  Det kräver att BLE-säkerheten provas på riktig hårdvara: API:t skiljer
+  sig mellan arduino-esp32 3.2 och 3.3.
+- **Nätet sparas bara om anslutningen gick** — till skillnad från
+  inställningssidan, som sparar först.
+- **Text går genom UTF-8** (`textToBase64`/`base64ToText`). `atob` rakt av
+  gjorde nätnamn med å, ä, ö fel, också i `net:`.
+- Lådan sätter sin MTU till 185 (`BLEDevice::setMTU`); utan den kapades
+  långa nätnamn och lösenord.
+- Inställningsnätet (`PausePod-XXXX`, sidan på 192.168.4.1) står kvar som
+  reserv. När en mobil anslutit till det byter lådans skärm till en andra
+  QR-kod, **SCAN AGAIN**, som öppnar sidan — telefonerna gör det inte alltid
+  själva.
+
+## Protokoll — Appen → Lådan (write), före v8.5
+
+**Inget av det här finns längre** — se *v8.5 tog bort appens lådflöde*.
+Tabellen står kvar som historik.
 
 | Meddelande | Skickas när |
 |---|---|
@@ -1118,7 +1161,8 @@ Protokollet och reglerna för pausposter bor i
 
 - [context/BLEContext.tsx](context/BLEContext.tsx) — BLE-anslutning
   (singleton `BleManager`, kopplas aldrig ner vid backgrounding) och allt
-  lådan säger om sig själv. Appen skickar ingenting: den lyssnar.
+  lådan säger om sig själv. Appen lyssnar, och skriver bara
+  WiFi-inställningen (`wifiSetup`, se *WiFi från appen*).
   **Bluetooth startar först när *Pod and Wi-Fi* öppnas** (november 2026):
   managern skapas vid första användningen (`getManager()` i
   context/bleManager.ts), eftersom `new BleManager()` på iOS ställer
@@ -1138,8 +1182,9 @@ Protokollet och reglerna för pausposter bor i
   dispatchar, `app/_layout.tsx` läser `phase === 'ended'`.
 - [app/pod-network.tsx](app/pod-network.tsx) — lådans nätverksstatus, nådd
   via *Pod and Wi-Fi ›* i Settings. Den säger aldrig något den inte vet och
-  aldrig *varför* wifi inte fungerar; den är också hemvisten för
-  wifi-uppgifter över Bluetooth när den byggs.
+  aldrig *varför* wifi inte fungerar. *Set up Wi-Fi* / *Change Wi-Fi*
+  leder till [app/pod-wifi.tsx](app/pod-wifi.tsx), där nätet ställs in
+  över Bluetooth.
 - [lib/notifications.ts](lib/notifications.ts) — enda stället som rör
   notis-API:et: den lokala dagspåminnelsen, push-token, Android-kanalerna och
   vad som händer när en push landar eller trycks på. Se notisavsnittet högst

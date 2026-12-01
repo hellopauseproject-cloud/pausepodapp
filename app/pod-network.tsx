@@ -44,13 +44,13 @@ import { RoomProvider, usePalette } from '../contexts/ThemeContext';
  * lådans egen NO WIFI-skärm (`WIFI_NOTICE_MIN_QUEUE` i firmware) — får den
  * `warning`.
  *
- * **Wifi-inställningen hör hit när den byggs**: appen skickar nätets namn
- * och lösenord till lådan över Bluetooth, så att lådans eget inställningsnät
- * kan tas bort. Knappen *Set up Wi-Fi* är platsen den ska sitta på — den
- * leder till `/pod` tills dess. Skrivningen måste grindas av något fysiskt
- * (locket öppet och en känd tagg), för BLE-länken är oautentiserad och vem
- * som helst inom räckvidd kan annars peka lådan mot sitt eget nät. Se
- * PAUSPOST_KONTRAKT.md i firmware-mappen.
+ * **Wifi-inställningen bor i [app/pod-wifi.tsx](./pod-wifi.tsx)** (firmware
+ * v8.6+): *Set up Wi-Fi* när lådan saknar nät eller inte når det, *Change
+ * Wi-Fi* när allt fungerar. Appen skickar nätet och lösenordet över
+ * Bluetooth, grindat av en kod på lådans skärm — inte av "locket öppet och en
+ * känd tagg", som först var tanken: lådan behöver nätet för att kunna fråga
+ * servern om taggen, så den grinden hade aldrig gått att passera när den
+ * behövdes. Se PAUSPOST_KONTRAKT.md i firmware-mappen.
  */
 export default function PodNetworkRoom() {
   return (
@@ -210,12 +210,25 @@ function PodNetworkScreen() {
 
         {(state === 'nowifi' || state === 'offline') && (
           <TouchableOpacity
-            style={[styles.btn, styles.btnQuiet]}
-            onPress={() => router.push('/pod' as never)}
+            style={styles.btn}
+            onPress={() => router.push('/pod-wifi' as never)}
             activeOpacity={0.8}
             accessibilityRole="button"
           >
-            <Text style={styles.btnQuietText}>Set up Wi-Fi</Text>
+            <Text style={styles.btnText}>Set up Wi-Fi</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Flyttar lådan, eller byts routern, ska nätet gå att byta utan att
+            det första slutat fungera. Tyst, för inget är fel. */}
+        {state === 'good' && (
+          <TouchableOpacity
+            style={[styles.btn, styles.btnQuiet]}
+            onPress={() => router.push('/pod-wifi' as never)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+          >
+            <Text style={styles.btnQuietText}>Change Wi-Fi</Text>
           </TouchableOpacity>
         )}
       </View>

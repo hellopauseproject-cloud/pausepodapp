@@ -7,13 +7,27 @@
 // prenumeranter och sändare (`set_mode`, `phone_down`, `phone_up`,
 // `session_ack`) är borta: det fanns ingen händelse kvar att prenumerera
 // på, bara tillstånd, och tillstånd hör hemma i den här contexten.
+//
+// Undantaget sedan firmware v8.6 är WiFi-inställningen (`wifiSetup` nedan,
+// skärmen är app/pod-wifi.tsx): appen skickar nätet, koden från lådans
+// skärm och lösenordet. Det är det enda appen skriver till lådan.
 
 import React, { createContext, useContext, useRef, useState } from 'react';
 import { PermissionsAndroid, Platform } from 'react-native';
 import type { Device } from 'react-native-ble-plx';
 import { ConnectionPriority, getManager } from './bleManager';
 import { track } from '../lib/analytics';
-import { parseBoxMessage } from '../lib/bleProtocol';
+import {
+  base64ToText,
+  encodeWifiBegin,
+  encodeWifiCancel,
+  encodeWifiJoin,
+  encodeWifiScan,
+  encodeWifiSsid,
+  parseBoxMessage,
+  textToBase64,
+  type WifiResult,
+} from '../lib/bleProtocol';
 
 const SERVICE_UUID = '12345678-1234-1234-1234-123456789012';
 const CHARACTERISTIC_UUID = 'abcdefab-cdef-abcd-efab-cdefabcdefab';
@@ -36,6 +50,38 @@ export interface BoxNetStatus {
   ssid: string;
 }
 
+/** Ett nät lådan ser, ur `wifi_net`. */
+export interface WifiNetwork {
+  ssid: string;
+  rssi: number;
+  open: boolean;
+}
+
+/**
+ * Var WiFi-inställningen står.
+ * - `idle`: ingen inställning pågår.
+ * - `starting`: `wifi_begin` skickat, lådan har inte svarat än.
+ * - `ready`: koden står på lådans skärm; appen väntar på nät, kod och lösenord.
+ * - `unsupported`: lådan svarade inte på `wifi_begin` — äldre firmware.
+ * - `error`: skrivningen till lådan gick inte (länken föll mitt i).
+ * - resten är lådans egna svar (`wifi_result`).
+ */
+export type WifiSetupStatus = 'idle' | 'starting' | 'ready' | 'unsupported' | 'error' | WifiResult;
+
+export interface WifiSetupState {
+  status: WifiSetupStatus;
+  /** Starkast först, som lådan skickar dem. */
+  networks: WifiNetwork[];
+  /** Lådan söker: listan är inte komplett än. */
+  scanning: boolean;
+}
+
+const WIFI_SETUP_IDLE: WifiSetupState = { status: 'idle', networks: [], scanning: false };
+/** Svarar lådan inte på wifi_begin inom den här tiden är firmwaren äldre än v8.6. */
+const WIFI_BEGIN_TIMEOUT_MS = 6000;
+/** Lådan provar i 15 s; svarar den inte alls efter det har något gått fel. */
+const WIFI_JOIN_TIMEOUT_MS = 30_000;
+
 export const BLEControlContext = createContext<{
   connectToPausePod: () => void;
   disconnect: () => void;
@@ -53,6 +99,16 @@ export const BLEControlContext = createContext<{
   batteryPercent: number | null;
   /** Bluetooth av eller nekad. Statussidan säger det i stället för NOT NEARBY. */
   bluetoothProblem: BluetoothProblem;
+  /** WiFi-inställningen från appen (firmware v8.6+). */
+  wifiSetup: WifiSetupState;
+  /** Lådan visar en kod och söker nät. */
+  beginWifiSetup: () => void;
+  /** Sök nät igen. */
+  rescanWifi: () => void;
+  /** Prova nätet. `code` är de sex siffrorna på lådans skärm. */
+  joinWifi: (ssid: string, code: string, password: string) => void;
+  /** Avsluta: lådans skärm går tillbaka. */
+  cancelWifiSetup: () => void;
 } | null>(null);
 
 const isConnectingRef = { current: false };
@@ -66,7 +122,105 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
   const [netStatus, setNetStatus] = useState<BoxNetStatus | null>(null);
   const [batteryPercent, setBatteryPercent] = useState<number | null>(null);
   const [bluetoothProblem, setBluetoothProblem] = useState<BluetoothProblem>(null);
+  const [wifiSetup, setWifiSetup] = useState<WifiSetupState>(WIFI_SETUP_IDLE);
   const deviceRef = useRef<Device | null>(null);
+  const wifiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearWifiTimer = () => {
+    if (wifiTimerRef.current) clearTimeout(wifiTimerRef.current);
+    wifiTimerRef.current = null;
+  };
+
+  /** Det enda stället appen skriver till lådan. Kastar om länken är borta. */
+  const writeToBox = async (text: string) => {
+    const device = deviceRef.current;
+    if (!device) throw new Error('not connected');
+    await device.writeCharacteristicWithResponseForService(
+      SERVICE_UUID, CHARACTERISTIC_UUID, textToBase64(text),
+    );
+  };
+
+  /** En skrivning som inte gick blir ett läge på skärmen, aldrig ett kast. */
+  const writeOrFail = (text: string) => {
+    writeToBox(text).catch(e => {
+      console.log('BLE: skrivningen till lådan gick inte:', e);
+      clearWifiTimer();
+      setWifiSetup(s => ({ ...s, status: 'error', scanning: false }));
+    });
+  };
+
+  const beginWifiSetup = () => {
+    if (!deviceRef.current) return;
+    clearWifiTimer();
+    setWifiSetup({ status: 'starting', networks: [], scanning: true });
+    track('box_wifi_setup_started');
+    // Äldre firmware ignorerar kommandot helt; då kommer inget svar alls.
+    wifiTimerRef.current = setTimeout(() => {
+      setWifiSetup(s => (s.status === 'starting' ? { ...s, status: 'unsupported', scanning: false } : s));
+    }, WIFI_BEGIN_TIMEOUT_MS);
+    writeOrFail(encodeWifiBegin());
+  };
+
+  const rescanWifi = () => {
+    if (!deviceRef.current) return;
+    setWifiSetup(s => ({ ...s, networks: [], scanning: true }));
+    writeOrFail(encodeWifiScan());
+  };
+
+  const joinWifi = (ssid: string, code: string, password: string) => {
+    if (!deviceRef.current) return;
+    clearWifiTimer();
+    setWifiSetup(s => ({ ...s, status: 'connecting' }));
+    // Två skrivningar i ordning: lådan läser dem i samma ordning (se .ino).
+    writeToBox(encodeWifiSsid(ssid))
+      .then(() => writeToBox(encodeWifiJoin(code, password)))
+      .then(() => {
+        wifiTimerRef.current = setTimeout(() => {
+          setWifiSetup(s => (s.status === 'connecting' ? { ...s, status: 'failed' } : s));
+        }, WIFI_JOIN_TIMEOUT_MS);
+      })
+      .catch(e => {
+        console.log('BLE: WiFi-uppgifterna nådde inte lådan:', e);
+        setWifiSetup(s => ({ ...s, status: 'error' }));
+      });
+  };
+
+  const cancelWifiSetup = () => {
+    clearWifiTimer();
+    setWifiSetup(WIFI_SETUP_IDLE);
+    if (deviceRef.current) writeToBox(encodeWifiCancel()).catch(() => {});
+  };
+
+  /** Lådans svar på WiFi-inställningen. */
+  const onWifiMessage = (parsed: ReturnType<typeof parseBoxMessage>) => {
+    if (!parsed) return;
+    switch (parsed.type) {
+      case 'wifi_setup_ready':
+        clearWifiTimer();
+        setWifiSetup(s => ({ ...s, status: 'ready', networks: [], scanning: true }));
+        break;
+      case 'wifi_net':
+        setWifiSetup(s => s.networks.some(n => n.ssid === parsed.ssid)
+          ? s
+          : { ...s, networks: [...s.networks, { ssid: parsed.ssid, rssi: parsed.rssi, open: parsed.open }] });
+        break;
+      case 'wifi_scan_done':
+        setWifiSetup(s => ({ ...s, scanning: false }));
+        break;
+      case 'wifi_result':
+        if (parsed.result !== 'connecting') {
+          clearWifiTimer();
+          track('box_wifi_setup_result', { result: parsed.result });
+        }
+        setWifiSetup(s => ({
+          ...s,
+          status: parsed.result,
+          scanning: parsed.result === 'locked' || parsed.result === 'expired' || parsed.result === 'busy'
+            ? false : s.scanning,
+        }));
+        break;
+    }
+  };
 
   /** Android frågar här; iOS frågar när managern skapas. False = nekad. */
   const requestPermissions = async (): Promise<boolean> => {
@@ -182,7 +336,9 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
                   }
                   if (!characteristic?.value) return;
 
-                  const decoded = atob(characteristic.value);
+                  // UTF-8, inte atob rakt av: ett nätnamn med å, ä eller ö
+                  // blev annars fel (se lib/bleProtocol.ts).
+                  const decoded = base64ToText(characteristic.value);
                   const parsed = parseBoxMessage(decoded);
                   if (!parsed) return;
 
@@ -203,6 +359,12 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
                       break;
                     case 'battery':
                       setBatteryPercent(parsed.percent);
+                      break;
+                    case 'wifi_setup_ready':
+                    case 'wifi_net':
+                    case 'wifi_scan_done':
+                    case 'wifi_result':
+                      onWifiMessage(parsed);
                       break;
                   }
                 }
@@ -226,9 +388,10 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
 
               try {
                 const negotiated = await connected.requestMTU(REQUESTED_MTU);
-                // Lådans firmware sätter idag aldrig sin egen MTU (ingen
-                // esp_ble_gatt_set_local_mtu i .ino) — negotiated.mtu kan
-                // därför stanna på standardvärdet 23 även om denna lyckas.
+                // Firmware v8.6 sätter sin egen MTU till 185
+                // (BLEDevice::setMTU), så att WiFi-meddelandena ryms. Äldre
+                // firmware gör det inte, och där kan negotiated.mtu stanna på
+                // standardvärdet 23 även om den här lyckas.
                 console.log(`BLE: MTU förhandlad till ${negotiated.mtu} (begärde ${REQUESTED_MTU})`);
               } catch (e) {
                 console.log('BLE: MTU-förhandling misslyckades (ok, faller tillbaka på standard 23):', e);
@@ -271,6 +434,10 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
     setServerBoxId(null);
     setNetStatus(null);
     setBatteryPercent(null);
+    // En inställning som pågick gäller inte längre: lådan avslutar sin när
+    // appen kopplar ner, och skärmen börjar om när den är tillbaka.
+    clearWifiTimer();
+    setWifiSetup(WIFI_SETUP_IDLE);
   };
 
   const disconnect = () => {
@@ -281,6 +448,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
   const controlValue = {
     connectToPausePod, disconnect, isConnected, isScanning,
     serverBoxId, netStatus, batteryPercent, bluetoothProblem,
+    wifiSetup, beginWifiSetup, rescanWifi, joinWifi, cancelWifiSetup,
   };
 
   return (
