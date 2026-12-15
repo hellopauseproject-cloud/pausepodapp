@@ -67,7 +67,7 @@ function PodWifiScreen() {
   const styles = useMemo(() => makeStyles(Palette), [Palette]);
   const insets = useSafeAreaInsets();
   const {
-    isConnected, isScanning, connectToPausePod,
+    isConnected, isScanning, isConnecting, connectToPausePod, reconnect,
     wifiSetup, beginWifiSetup, rescanWifi, joinWifi, cancelWifiSetup,
   } = useBLEControl();
 
@@ -127,9 +127,9 @@ function PodWifiScreen() {
   let full: { word: string; line: string; action?: { label: string; onPress: () => void } } | null = null;
   if (!isConnected) {
     full = {
-      word: isScanning ? 'SEARCHING' : 'NOT NEARBY',
+      word: isConnecting ? 'CONNECTING' : isScanning ? 'SEARCHING' : 'NOT NEARBY',
       line: 'Open the lid, stay close.',
-      action: isScanning ? undefined : { label: 'Connect', onPress: connectToPausePod },
+      action: isScanning || isConnecting ? undefined : { label: 'Connect', onPress: reconnect },
     };
   } else if (status === 'idle' || status === 'starting') {
     full = { word: 'WAKING THE POD', line: 'A code shows up on its screen.' };

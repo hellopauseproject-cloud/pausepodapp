@@ -75,7 +75,7 @@ function PodNetworkScreen() {
   const insets = useSafeAreaInsets();
   const {
     isConnected, serverBoxId, netStatus, batteryPercent,
-    connectToPausePod, isScanning, bluetoothProblem,
+    connectToPausePod, reconnect, isScanning, isConnecting, bluetoothProblem, bluetoothOn,
   } = useBLEControl();
 
   // Det enda stället appen startar Bluetooth (se context/BLEContext.tsx):
@@ -127,6 +127,7 @@ function PodNetworkScreen() {
     bluetoothProblem === 'off' && !isConnected ? 'btoff' as const
     : bluetoothProblem === 'denied' && !isConnected ? 'btdenied' as const
     : bluetoothProblem === 'unsupported' && !isConnected ? 'btnone' as const
+    : !isConnected && isConnecting ? 'connecting' as const
     : !isConnected ? (isScanning ? 'looking' as const : 'away' as const)
     : netStatus === null ? (netWaitOver ? 'old' as const : 'reading' as const)
     : !netStatus.networkSaved ? 'nowifi' as const
@@ -138,6 +139,7 @@ function PodNetworkScreen() {
     btdenied: { word: 'NO ACCESS',     line: 'Allow Bluetooth for Pause in Settings.' },
     btnone:   { word: 'NO BLUETOOTH',  line: "This phone can't reach the pod." },
     looking:  { word: 'SEARCHING',     line: 'Open the lid to wake your pod.' },
+    connecting: { word: 'CONNECTING',  line: 'Found your pod. Connecting…' },
     away:     { word: 'NOT NEARBY',    line: 'Open the lid and stay close.' },
     reading:  { word: 'POD FOUND',     line: 'Reading the pod…' },
     old:      { word: 'POD FOUND',     line: "Older pod software. Wi-Fi status isn't shown." },
@@ -158,7 +160,7 @@ function PodNetworkScreen() {
     bluetoothProblem === 'off' ? { value: 'Off', tone: 'warn' }
     : bluetoothProblem === 'denied' ? { value: 'Not allowed', tone: 'warn' }
     : bluetoothProblem === 'unsupported' ? { value: 'Not available', tone: 'warn' }
-    : isConnected || isScanning ? { value: 'On', tone: 'ok' }
+    : isConnected || isScanning || isConnecting || bluetoothOn ? { value: 'On', tone: 'ok' }
     : { value: 'Needed', tone: 'unknown' };
 
   const btBlocked = bluetoothProblem !== null && !isConnected;
@@ -169,6 +171,7 @@ function PodNetworkScreen() {
   const pod: { value: string; tone: Tone } =
     isConnected ? { value: podLabel ? `Connected · ${podLabel}` : 'Connected', tone: 'ok' }
     : btBlocked ? { value: '—', tone: 'unknown' }
+    : isConnecting ? { value: 'Connecting…', tone: 'unknown' }
     : isScanning ? { value: 'Searching…', tone: 'unknown' }
     : { value: 'Not nearby', tone: 'warn' };
 
@@ -184,7 +187,10 @@ function PodNetworkScreen() {
   // ── Knappen ──
   let action: { label: string; onPress: () => void; quiet?: boolean; busy?: boolean } | null = null;
   if (state === 'btdenied') action = { label: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) };
-  else if (state === 'away') action = { label: 'Connect', onPress: connectToPausePod };
+  // Connect börjar alltid om (`reconnect`): stod ett försök och hängde gjorde
+  // knappen förr ingenting, och bara en omstart av appen hjälpte.
+  else if (state === 'away') action = { label: 'Connect', onPress: reconnect };
+  else if (state === 'connecting') action = { label: 'Try again', onPress: reconnect, quiet: true };
   else if (state === 'looking') action = { label: 'Searching…', onPress: () => {}, busy: true };
   else if (state === 'nowifi' || state === 'offline' || state === 'old') {
     action = { label: 'Set up Wi-Fi', onPress: () => router.push('/pod-wifi' as never) };

@@ -1267,7 +1267,15 @@ Protokollet och reglerna för pausposter bor i
   som inte har en låda. Anslut inte vid appstart igen.
   **Skanningen ger upp efter 15 s** (`SCAN_TIMEOUT_MS`, händelsen
   `box_scan_timed_out`) — förr letade den för alltid utan låda i närheten,
-  också i bakgrunden. `bluetoothProblem` säger om Bluetooth är av eller
+  också i bakgrunden. **Anslutningen ger upp efter 12 s**
+  (`CONNECT_TIMEOUT_MS`, december 2026): hittad låda men en anslutning som
+  hängde lämnade appen i "ansluter" för alltid — sidan sa *Bluetooth: Needed*
+  och *Not nearby* med lådan öppen bredvid, och *Connect* gjorde ingenting
+  eftersom spärren trodde att ett försök pågick. Bara en omstart hjälpte.
+  Nu avbryts försöket, *Connect* är `reconnect()` som alltid släpper ett
+  hängande försök och börjar om, sidan visar **CONNECTING** medan appen
+  ansluter (`isConnecting`), och Bluetooth-raden säger *On* när managern sett
+  att det är på (`bluetoothOn`). `bluetoothProblem` säger om Bluetooth är av eller
   nekat, och statussidan visar då *BLUETOOTH OFF* (letar själv när det slås
   på) eller *NO ACCESS* med *Open Settings* (försöker igen när appen kommer
   tillbaka) i stället för ett NOT NEARBY som inte stämmer.

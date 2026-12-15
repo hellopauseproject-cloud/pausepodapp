@@ -38,6 +38,11 @@ const RECONNECT_DELAY_MS = 1500;
 // Skanningen gav aldrig upp: utan låda i närheten (det vanliga) stod sidan
 // på *Looking…* för alltid och telefonen skannade i bakgrunden.
 const SCAN_TIMEOUT_MS = 15_000;
+// Anslutningen och tjänstupptäckten hade ingen gräns. Hängde de (en låda med
+// en kvarhängande anslutning, svag signal) stod appen i 'ansluter' för
+// alltid: den sökte inte, var inte ansluten, och Connect gjorde ingenting
+// eftersom spärren trodde att ett försök pågick. Bara en omstart hjälpte.
+const CONNECT_TIMEOUT_MS = 12_000;
 
 /** Varför det inte går att leta, när det inte går. Null = det går. */
 export type BluetoothProblem = 'off' | 'denied' | 'unsupported' | null;
@@ -87,9 +92,13 @@ const NET_STATUS_RETRY_MS = 2500;
 
 export const BLEControlContext = createContext<{
   connectToPausePod: () => void;
+  /** Connect-knappen: släpper ett försök som hänger och börjar om. */
+  reconnect: () => void;
   disconnect: () => void;
   isConnected: boolean;
   isScanning: boolean;
+  /** Lådan är hittad och appen ansluter. */
+  isConnecting: boolean;
   /** Lådans serverkända id (BOX001), ur `boxid`. Null i äldre firmware.
    *  Parningen i AsyncStorage är borta: den fanns bara för att hindra en
    *  främmande låda från att kapa skärmen med sitt `state`, och appen går
@@ -102,6 +111,9 @@ export const BLEControlContext = createContext<{
   batteryPercent: number | null;
   /** Bluetooth av eller nekad. Statussidan säger det i stället för NOT NEARBY. */
   bluetoothProblem: BluetoothProblem;
+  /** Bluetooth är påslaget, sett av managern. Förr stod raden på *Needed*
+   *  så fort appen varken sökte eller var ansluten, också med Bluetooth på. */
+  bluetoothOn: boolean;
   /** WiFi-inställningen från appen (firmware v8.6+). */
   wifiSetup: WifiSetupState;
   /** Lådan visar en kod och söker nät. */
@@ -121,10 +133,14 @@ const subscriptionRef = { current: null as any };
 export function BLEProvider({ children }: { children: React.ReactNode }) {
   const [isConnected, setIsConnected] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  /** Lådan appen håller på att ansluta till, så att försöket kan avbrytas. */
+  const pendingDeviceRef = useRef<string | null>(null);
   const [serverBoxId, setServerBoxId] = useState<string | null>(null);
   const [netStatus, setNetStatus] = useState<BoxNetStatus | null>(null);
   const [batteryPercent, setBatteryPercent] = useState<number | null>(null);
   const [bluetoothProblem, setBluetoothProblem] = useState<BluetoothProblem>(null);
+  const [bluetoothOn, setBluetoothOn] = useState(false);
   const [wifiSetup, setWifiSetup] = useState<WifiSetupState>(WIFI_SETUP_IDLE);
   const deviceRef = useRef<Device | null>(null);
   const wifiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -264,6 +280,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
     // medan appen är framme, så då släpps spärren och Connect frågar om.
     const stateSub = manager.onStateChange(async (state) => {
       if (state === 'PoweredOff') {
+        setBluetoothOn(false);
         setBluetoothProblem('off');
         return;
       }
@@ -275,6 +292,7 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
       }
       if (state === 'PoweredOn') {
         stateSub.remove();
+        setBluetoothOn(true);
         setBluetoothProblem(null);
         setIsScanning(true);
         console.log('BLE: Skannar efter PausePod...');
@@ -330,10 +348,23 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
             manager.stopDeviceScan();
             setIsScanning(false);
             console.log('BLE: Hittade PausePod, ansluter...');
+            setIsConnecting(true);
+            pendingDeviceRef.current = device.id;
 
             try {
-              const connected = await device.connect();
-              await connected.discoverAllServicesAndCharacteristics();
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const connected = await Promise.race([
+                (async () => {
+                  const d = await device.connect();
+                  await d.discoverAllServicesAndCharacteristics();
+                  return d;
+                })(),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error('connect timeout')), CONNECT_TIMEOUT_MS);
+                }),
+              ]).finally(() => clearTimeout(timer));
+              pendingDeviceRef.current = null;
+              setIsConnecting(false);
               deviceRef.current = connected;
               isConnectedRef.current = true;
               setIsConnected(true);
@@ -447,6 +478,11 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
               // fel än att den inte syns alls, och vyn
               // analytics.box_connections håller dem åtskilda.
               track('box_connect_failed', { reason: String((e as Error)?.message ?? e).slice(0, 120) });
+              // Ett försök som hängde lämnas inte halvöppet: lådan tar bara en
+              // anslutning, och nästa Connect hade annars inte hittat den.
+              try { await manager.cancelDeviceConnection(device.id); } catch {}
+              pendingDeviceRef.current = null;
+              setIsConnecting(false);
               isConnectingRef.current = false;
             }
           }
@@ -461,7 +497,9 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
     deviceRef.current = null;
     isConnectedRef.current = false;
     isConnectingRef.current = false;
+    pendingDeviceRef.current = null;
     setIsConnected(false);
+    setIsConnecting(false);
     // Allt lådan sagt om sig själv gäller den låda vi var anslutna till.
     // Stod det kvar skulle statussidan visa en annan lådas wifi och batteri
     // som om det var den här.
@@ -474,14 +512,35 @@ export function BLEProvider({ children }: { children: React.ReactNode }) {
     setWifiSetup(WIFI_SETUP_IDLE);
   };
 
+  /**
+   * Connect-knappen. Står ett försök kvar (sökningen eller en anslutning som
+   * hänger) släpps det först, så att knappen alltid gör något. Är appen redan
+   * ansluten gör den ingenting.
+   */
+  const reconnect = async () => {
+    if (isConnectedRef.current) return;
+    if (isConnectingRef.current) {
+      track('box_reconnect_forced');
+      const manager = getManager();
+      try { manager.stopDeviceScan(); } catch {}
+      const pending = pendingDeviceRef.current;
+      if (pending) { try { await manager.cancelDeviceConnection(pending); } catch {} }
+      pendingDeviceRef.current = null;
+      setIsConnecting(false);
+      setIsScanning(false);
+      isConnectingRef.current = false;
+    }
+    connectToPausePod();
+  };
+
   const disconnect = () => {
     deviceRef.current?.cancelConnection();
     resetConnectionState();
   };
 
   const controlValue = {
-    connectToPausePod, disconnect, isConnected, isScanning,
-    serverBoxId, netStatus, batteryPercent, bluetoothProblem,
+    connectToPausePod, reconnect, disconnect, isConnected, isScanning, isConnecting,
+    serverBoxId, netStatus, batteryPercent, bluetoothProblem, bluetoothOn,
     wifiSetup, beginWifiSetup, rescanWifi, joinWifi, cancelWifiSetup,
   };
 
