@@ -145,7 +145,10 @@ function PairScreen() {
       if (!res.ok) { setNameError(res.message); return; }
       track('pod_named', { from: 'pair' });
     }
-    router.replace('/(tabs)' as never);
+    // Tillbaka dit man kom ifrån: *Pod and Wi-Fi* (också inifrån
+    // introduktionen, som annars hade kastats ut) eller Settings. Bara en
+    // skannad kod utan något bakom landar på Hem.
+    leave();
   };
 
   const leave = () => {

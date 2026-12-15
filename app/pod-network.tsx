@@ -1,19 +1,17 @@
 import { FontAwesome5 } from '@expo/vector-icons';
-import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView,
-  StyleSheet, Text, TextInput, TouchableOpacity, View,
-} from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BoxNameSheet } from '../components/box-name-sheet';
 import { PodBoxIcon } from '../components/pod-box-icon';
 import { PodInGlow } from '../components/pod-glow';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useBLEControl } from '../context/BLEContext';
 import { RoomProvider, usePalette } from '../contexts/ThemeContext';
-import { track } from '../lib/analytics';
-import { BOX_NAME_MAX, fetchMyBoxes, type MyBox, renameBox } from '../lib/boxes';
+import { fetchMyBoxes, type MyBox } from '../lib/boxes';
+import { fetchMyTags } from '../lib/tagPairing';
 
 /**
  * Hör till **pause-rummet**, se ROOMS i constants/appTheme.ts.
@@ -108,17 +106,20 @@ function PodNetworkScreen() {
     return () => clearTimeout(t);
   }, [isConnected]);
 
-  // Lådans namn (supabase/box_names.sql), när lådan sagt vem den är.
+  // Lådans namn (supabase/box_names.sql), när lådan sagt vem den är, och om
+  // man har en tagg. Läses om när man kommer tillbaka hit — från parningen
+  // har både taggen och lådan just blivit ens egna.
   const [myBox, setMyBox] = useState<MyBox | null>(null);
+  const [hasTag, setHasTag] = useState<boolean | null>(null);
   const [renaming, setRenaming] = useState(false);
-  useEffect(() => {
-    if (!serverBoxId) { setMyBox(null); return; }
+  const loadMine = useCallback(() => {
     let alive = true;
-    fetchMyBoxes().then(boxes => {
-      if (alive) setMyBox(boxes?.find(b => b.id === serverBoxId) ?? null);
-    });
+    fetchMyTags().then(tags => { if (alive && tags) setHasTag(tags.length > 0); });
+    if (!serverBoxId) setMyBox(null);
+    else fetchMyBoxes().then(boxes => { if (alive) setMyBox(boxes?.find(b => b.id === serverBoxId) ?? null); });
     return () => { alive = false; };
   }, [serverBoxId]);
+  useFocusEffect(loadMine);
 
   // Ett läge, ett svar. Det första i kedjan som inte stämmer är det som står
   // stort — Bluetooth före lådan, lådan före Wi-Fi.
@@ -191,6 +192,26 @@ function PodNetworkScreen() {
     action = { label: 'Change Wi-Fi', onPress: () => router.push('/pod-wifi' as never), quiet: true };
   }
 
+  // ── Nästa steg ──
+  // När WiFi fungerar leder sidan vidare, så att den som kom hit från
+  // introduktionens *Set it up* hittar hela vägen: först taggen (parningen
+  // frågar sedan efter lådans namn), sedan namnet om lådan fortfarande heter
+  // förvalet. Namnet kan inte frågas före taggen: servern vet inte att lådan
+  // är ens egen förrän man registrerat en tagg i den eller pausat i den
+  // (supabase/box_names.sql), och WiFi-inställningen sker bara mellan
+  // telefonen och lådan.
+  let next: { icon: string; title: string; line: string; onPress: () => void } | null = null;
+  if (state === 'good' && hasTag === false) {
+    next = {
+      icon: 'tag',
+      title: 'Register your tag',
+      line: 'Tag on the phone, phone in the Pod. Scan the code it shows.',
+      onPress: () => router.push('/pair' as never),
+    };
+  } else if (state === 'good' && myBox && !myBox.named) {
+    next = { icon: 'pencil-alt', title: 'Name your Pod', line: 'Kitchen, Bedroom, Office…', onPress: () => setRenaming(true) };
+  }
+
   return (
     <ScrollView
       style={styles.container}
@@ -254,82 +275,32 @@ function PodNetworkScreen() {
             <Text style={action.quiet ? styles.btnQuietText : styles.btnText}>{action.label}</Text>
           </TouchableOpacity>
         )}
+
+        {next && (
+          <TouchableOpacity style={styles.next} onPress={next.onPress} activeOpacity={0.8} accessibilityRole="button">
+            <View style={styles.nextIcon}>
+              <FontAwesome5 name={next.icon} size={14} color={Palette.hue} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.nextKicker}>NEXT</Text>
+              <Text style={styles.nextTitle}>{next.title}</Text>
+              <Text style={styles.nextLine}>{next.line}</Text>
+            </View>
+            <FontAwesome5 name="chevron-right" size={13} color={Palette.textTertiary} />
+          </TouchableOpacity>
+        )}
       </View>
 
       {myBox && (
-        <RenameSheet
+        <BoxNameSheet
           visible={renaming}
           box={myBox}
-          styles={styles}
-          Palette={Palette}
+          from="pod_network"
           onClose={() => setRenaming(false)}
           onSaved={name => { setMyBox({ ...myBox, name, named: true }); setRenaming(false); }}
         />
       )}
     </ScrollView>
-  );
-}
-
-/** Byt lådans namn. Tomt ger tillbaka förvalet (*PausePod*). */
-function RenameSheet({
-  visible, box, styles, Palette, onClose, onSaved,
-}: {
-  visible: boolean;
-  box: MyBox;
-  styles: ReturnType<typeof makeStyles>;
-  Palette: AppPalette;
-  onClose: () => void;
-  onSaved: (name: string) => void;
-}) {
-  const [value, setValue] = useState(box.named ? box.name : '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (visible) { setValue(box.named ? box.name : ''); setError(null); }
-  }, [visible, box]);
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    const res = await renameBox(box.id, value);
-    setBusy(false);
-    if (!res.ok) { setError(res.message); return; }
-    track('pod_named', { from: 'pod_network' });
-    onSaved(res.name);
-  };
-
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="Close" />
-        <View style={styles.sheet}>
-          <Text style={styles.sheetTitle}>Name your Pod</Text>
-          <TextInput
-            style={styles.sheetInput}
-            value={value}
-            onChangeText={t => setValue(t.slice(0, BOX_NAME_MAX))}
-            placeholder="Kitchen, Bedroom…"
-            placeholderTextColor={Palette.textTertiary}
-            autoCapitalize="words"
-            autoFocus
-            maxLength={BOX_NAME_MAX}
-            returnKeyType="done"
-            onSubmitEditing={save}
-            accessibilityLabel="Pod name"
-          />
-          {!!error && <Text style={styles.sheetError}>{error}</Text>}
-          <TouchableOpacity
-            style={[styles.btn, styles.sheetBtn, busy && styles.btnBusy]}
-            onPress={save}
-            disabled={busy}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-          >
-            {busy ? <ActivityIndicator color={Palette.onAccent} /> : <Text style={styles.btnText}>Save</Text>}
-          </TouchableOpacity>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
   );
 }
 
@@ -419,20 +390,19 @@ const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
 
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: Palette.scrim },
-  sheet: {
-    marginTop: 'auto', backgroundColor: Palette.modalSurface,
-    borderTopLeftRadius: Radius.xl, borderTopRightRadius: Radius.xl,
-    borderWidth: 1, borderColor: Palette.modalBorder,
-    padding: Spacing.xl, paddingBottom: Spacing.xl + 16, gap: Spacing.md,
+  next: {
+    marginTop: Spacing.lg, flexDirection: 'row', alignItems: 'center', gap: Spacing.md,
+    backgroundColor: Palette.surface, borderRadius: Radius.xl, borderWidth: 1, borderColor: Palette.ink08,
+    padding: Spacing.lg,
   },
-  sheetTitle: { fontSize: 20, fontWeight: '800', color: Palette.textPrimary },
-  sheetInput: {
-    backgroundColor: Palette.surface, borderRadius: Radius.md, borderWidth: 1, borderColor: Palette.ink08,
-    paddingVertical: 14, paddingHorizontal: 16, fontSize: 18, color: Palette.textPrimary,
+  nextIcon: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: Palette.hueTint,
+    alignItems: 'center', justifyContent: 'center',
   },
-  sheetError: { fontSize: 14, color: Palette.danger },
-  sheetBtn: { marginTop: 4 },
+  nextKicker: { fontSize: 11, fontWeight: '900', letterSpacing: 2.2, color: Palette.hue },
+  nextTitle: { fontSize: 16, fontWeight: '700', color: Palette.textPrimary, marginTop: 2 },
+  nextLine: { fontSize: 14, lineHeight: 20, color: Palette.textSecondary, marginTop: 2 },
+
 
   btn: {
     marginTop: 28, backgroundColor: Palette.accent, borderRadius: Radius.pill,

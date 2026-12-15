@@ -616,11 +616,23 @@ Pause tag* på lådsidan och lådsteget. Står på `true` medan lådan provas �
 
 **Lådan har ett namn** ([supabase/box_names.sql](supabase/box_names.sql),
 [lib/boxes.ts](lib/boxes.ts), körs före appen). `boxes.name` (förval
-*PausePod*) frågas en gång i parningens kvitto (*NAME YOUR POD*) och ändras
-genom att trycka på Pod-raden på *Pod and Wi-Fi*, där namnet står i stället
-för `BOX001`. Lådan har ingen ägare: alla som registrerat en tagg i den eller
-pausat i den får döpa om den (`rename_box`). En främmande låda i närheten
-visar sitt id och går inte att döpa.
+*PausePod*) frågas en gång i parningens kvitto (*NAME YOUR POD*), och ändras
+på tre ställen med samma ark ([components/box-name-sheet.tsx](components/box-name-sheet.tsx)):
+Pod-raden på *Pod and Wi-Fi* (där namnet står i stället för `BOX001`), lådan
+i listan under *Pod and Wi-Fi* i Settings (med en penna, utan Bluetooth —
+namnet bor på servern), och *NEXT · Name your Pod* på *Pod and Wi-Fi*. Lådan
+har ingen ägare: alla som registrerat en tagg i den eller pausat i den får
+döpa om den (`rename_box`). En främmande låda i närheten visar sitt id och
+går inte att döpa.
+
+**Namnet kan inte frågas före taggen.** WiFi-inställningen sker bara mellan
+telefonen och lådan, så servern vet inte att lådan är ens egen förrän en
+tagg registrerats i den. Därför leder *Pod and Wi-Fi* vidare när WiFi
+fungerar: utan tagg *NEXT · Register your tag* (till `/pair`, som frågar
+efter namnet), med tagg och en namnlös låda *NEXT · Name your Pod*. Så hittar
+den som kom från introduktionens *Set it up* hela vägen. Parningens *DONE*
+går tillbaka dit man kom ifrån (`leave()`), inte till Hem — annars kastades
+introduktionen bort.
 
 Tidigare revs tre steg, och vart och ett hade redan en bättre hemvist:
 

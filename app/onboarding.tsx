@@ -10,6 +10,8 @@ import { PodBoxIcon } from '../components/pod-box-icon';
 import { openPrivacyPolicy, openTerms } from '../components/terms-checkbox';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { track } from '../lib/analytics';
+import { BoxNameSheet } from '../components/box-name-sheet';
+import { fetchMyBoxes, type MyBox } from '../lib/boxes';
 import { POD_LIVE } from '../lib/podLaunch';
 import { fetchMyTags, formatTagUid, type MyTag, removeMyTag } from '../lib/tagPairing';
 import DismissKeyboardView from './components/DismissKeyboardView';
@@ -183,6 +185,10 @@ function SettingsScreen() {
   const { preference, setPreference } = useTheme();
   // `null` = inte hämtat (eller nätet föll); `[]` = inga taggar.
   const [myTags, setMyTags] = useState<MyTag[] | null>(null);
+  // Ens lådor (supabase/box_names.sql), med namn och en penna. Döps här utan
+  // Bluetooth: namnet bor på servern.
+  const [myBoxes, setMyBoxes] = useState<MyBox[] | null>(null);
+  const [renamingBox, setRenamingBox] = useState<MyBox | null>(null);
 
   // Vid varje fokus: man kommer tillbaka hit från /pair med en ny tagg.
   useFocusEffect(
@@ -190,6 +196,9 @@ function SettingsScreen() {
       let alive = true;
       fetchMyTags().then(tags => {
         if (alive) setMyTags(tags);
+      });
+      fetchMyBoxes().then(boxes => {
+        if (alive) setMyBoxes(boxes);
       });
       return () => {
         alive = false;
@@ -307,6 +316,28 @@ function SettingsScreen() {
           </View>
           <FontAwesome5 name="chevron-right" size={13} color={Palette.textTertiary} />
         </TouchableOpacity>
+        {/* Ens lådor, med namnet och en penna. */}
+        {myBoxes && myBoxes.length > 0 && (
+          <View style={styles.tagList}>
+            {myBoxes.map(box => (
+              <TouchableOpacity
+                key={box.id}
+                style={styles.tagRow}
+                onPress={() => setRenamingBox(box)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={`${box.name}. Rename`}
+              >
+                <PodBoxIcon width={24} />
+                <View style={styles.tagText}>
+                  <Text style={styles.tagName}>{box.name}</Text>
+                  {!box.named && <Text style={styles.tagMeta}>Tap to name it</Text>}
+                </View>
+                <FontAwesome5 name="pencil-alt" size={13} color={Palette.hue} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
         <Text style={styles.sectionSubtitle}>
           {myTags && myTags.length > 0
             ? 'Your PausePod knows you by these tags.'
@@ -351,6 +382,19 @@ function SettingsScreen() {
         {/* Sist, så att fliken ligger ovanpå allt i rutan. */}
         {POD_COMING_SOON && <WaitlistPill />}
       </View>
+
+      {renamingBox && (
+        <BoxNameSheet
+          visible
+          box={renamingBox}
+          from="settings"
+          onClose={() => setRenamingBox(null)}
+          onSaved={name => {
+            setMyBoxes(prev => (prev ?? []).map(b => (b.id === renamingBox.id ? { ...b, name, named: true } : b)));
+            setRenamingBox(null);
+          }}
+        />
+      )}
 
       {/* Villkoren och integritetspolicyn: en tyst rad sist, ingen ruta. */}
       <View style={styles.legalRow}>
