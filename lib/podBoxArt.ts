@@ -15,10 +15,20 @@
  * och det gör att framsidan och displayen förblir raka rektanglar, så att
  * skärmens innehåll kan ritas som vanliga vyer ovanpå.
  *
- * Måtten följer fotona: framsidan ungefär 2,4 gånger så bred som lådan är hög
- * med lock, ljus ek med ådring på längden, rundade kanter, två lodräta
- * skåror på gaveln (pausens streck) och displayen nere i mitten i en smal
- * platt ram i mörkt grått.
+ * **Måtten är CAD:ens** (december 2026, på begäran): lådans parametriska
+ * modell, `pausepod_box.py` (build123d) i PausePod-mappen under
+ * `Version8_Bottenplatta/.../cad`, i millimeter — en enhet här är en mm.
+ * Lådan 220 × 130 × 70 med ett lock på 14, lodräta hörn med radien 16, en
+ * fas på 3,5 längs botten och lockets överkant, väggar på 10. Displayfönstret
+ * 44 × 23 mitt på framsidan med en fas på 1, skärmen 2 mm in. Pausmärket
+ * nedsänkt i lockets ovansida. På högra gaveln USB-uttaget och hålet för
+ * telefonens laddkabel. Telefonen ligger på täckplattan (46 över botten)
+ * med nederkanten mot stoppet, taggen 16 mm från nederkanten. Ändras
+ * modellen ska talen här följa med. Materialet är slätt beige, utan
+ * ådring (på begäran: ekens ådring togs bort) — bara ljuset ger formen.
+ *
+ * Förut följde måtten fotona (236 × 118 × 74, locket 12, två skåror på
+ * gaveln, displayen i en grå ram); skårorna och ramen finns inte på lådan.
  */
 
 export const VIEW_W = 360;
@@ -28,17 +38,28 @@ export const VIEW_H = 300;
 // och uppåt på skärmen.
 const KX = 0.34;
 const KY = 0.3;
-const OX = 42;
+const OX = 54;
 const OY = 248;
 
-/** Lådan i egna enheter: bredd, kroppens höjd, djup, lockets höjd, väggens tjocklek, bottnens höjd. */
-export const BOX = { W: 236, H: 74, D: 118, LID: 12, T: 8, F: 6 };
+/**
+ * Lådan i mm, ur CAD:en: bredd (`length`), kroppens höjd (`boxHeight`), djup
+ * (`width`), lockets höjd (`lidHeight`), väggens tjocklek (`wall`),
+ * täckplattans ovansida (`baseHeight + supportHeight + coverHeight`), de
+ * lodräta hörnens radie (`cornerFillet`) och fasen (`topAndBottomChamfer`).
+ */
+export const BOX = { W: 220, H: 70, D: 130, LID: 14, T: 10, COVER: 46, R: 16, CH: 3.5 };
 
-/** Telefonen ligger skärmen nedåt; `HOVER_Y` är dess undersida när den hålls ovanför lådan. */
-const PHONE = { x0: 46, x1: 196, z0: 20, z1: 92, thick: 7, HOVER_Y: 140 };
+/**
+ * Telefonen ligger skärmen uppåt med taggen nedåt; `HOVER_Y` är dess undersida
+ * när den hålls ovanför lådan. 162 lång (CAD:ens Galaxy S24 Ultra), centrerad,
+ * nederkanten (`x1`) mot stoppet.
+ */
+const PHONE = { x0: 29, x1: 191, z0: 26, z1: 104, thick: 8, HOVER_Y: 140 };
+/** Taggens mitt från telefonens nederkant (`tagFromBottom`). */
+const TAG_FROM_BOTTOM = 16;
 
-/** Hur långt telefonen sjunker på skärmen från att hållas ovanför till att ligga i botten. */
-export const PHONE_DROP = PHONE.HOVER_Y - BOX.F;
+/** Hur långt telefonen sjunker på skärmen från att hållas ovanför till att ligga på täckplattan. */
+export const PHONE_DROP = PHONE.HOVER_Y - BOX.COVER;
 
 export type Pt = [number, number];
 export const project = (x: number, y: number, z: number): Pt => [OX + x + z * KX, OY - y - z * KY];
@@ -88,17 +109,6 @@ const f = (n: number) => Math.round(n * 100) / 100;
 const pathOf = (pts: Pt[], close = true) =>
   pts.map((p, i) => `${i ? 'L' : 'M'}${f(p[0])} ${f(p[1])}`).join('') + (close ? 'Z' : '');
 
-/** Deterministisk slump, så att ådringen ser likadan ut varje gång. */
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /**
  * En rundad rektangel i ett plan, projicerad. `plane(u, v)` ger punkten i
@@ -118,7 +128,7 @@ function roundedFace(
     [u0 + r[3], v1 - r[3], 0.5 * Math.PI, r[3]],
   ];
   for (const [cu, cv, a0, rad] of corners) {
-    const steps = rad > 0 ? 6 : 0;
+    const steps = rad > 0 ? Math.max(6, Math.ceil(rad)) : 0;
     for (let i = 0; i <= steps; i++) {
       const a = a0 + (i / Math.max(steps, 1)) * 0.5 * Math.PI;
       pts.push(plane(cu + Math.cos(a) * rad, cv + Math.sin(a) * rad));
@@ -140,45 +150,10 @@ function ellipseInPlane(plane: (u: number, v: number) => Pt, cu: number, cv: num
   return pts;
 }
 
-/**
- * Ådring: tunna, lätt vågiga linjer längs `u`, i ett plan. Mörka linjer för
- * årsringarna och några ljusa för märgstrålarna som glänser i ek.
- */
-function grain(
-  plane: (u: number, v: number) => Pt,
-  u0: number, u1: number, v0: number, v1: number,
-  count: number, seed: number,
-): Prim[] {
-  const r = rng(seed);
-  const out: Prim[] = [];
-  for (let i = 0; i < count; i++) {
-    const v = v0 + 1.5 + r() * (v1 - v0 - 3);
-    const a1 = 0.1 + r() * 0.35, a2 = 0.05 + r() * 0.2;
-    const f1 = 0.02 + r() * 0.03, f2 = 0.07 + r() * 0.08;
-    const p1 = r() * 6, p2 = r() * 6;
-    // Linjen börjar och slutar inte alltid i kanten — riktiga fibrer gör inte det.
-    const s = u0 + 2 + (r() < 0.6 ? 0 : r() * (u1 - u0) * 0.4);
-    const e = u1 - 2 - (r() < 0.6 ? 0 : r() * (u1 - u0) * 0.4);
-    const pts: Pt[] = [];
-    for (let u = s; u <= e; u += 6) {
-      const vv = Math.max(v0 + 0.6, Math.min(v1 - 0.6, v + a1 * Math.sin(u * f1 + p1) + a2 * Math.sin(u * f2 + p2)));
-      pts.push(plane(u, vv));
-    }
-    const light = r() < 0.16;
-    out.push({
-      d: pathOf(pts, false),
-      stroke: light ? '#fff6e6' : '#7a4f26',
-      sw: light ? 0.4 + r() * 0.5 : 0.25 + r() * 0.55,
-      opacity: light ? 0.14 + r() * 0.12 : 0.04 + r() * 0.1,
-    });
-  }
-  return out;
-}
-
 // ─── Ritningen ─────────────────────────────────────────────
 
 export function buildPodBoxArt(): Art {
-  const { W, H, D, LID, T, F } = BOX;
+  const { W, H, D, LID, T, COVER, R: CR, CH } = BOX;
   const grads: Grad[] = [];
   const lin = (id: string, a: Pt, b: Pt, stops: Stop[]) => {
     grads.push({ id, kind: 'linear', x1: a[0], y1: a[1], x2: b[0], y2: b[1], stops });
@@ -195,24 +170,31 @@ export function buildPodBoxArt(): Art {
     { d: ellipsePath(scx + 6, scy + 6, 190, 44), fill: rad('pbShadowSoft', [scx + 6, scy + 6], 190, 44, [[0, '#000', 0.34], [0.6, '#000', 0.12], [1, '#000', 0]]) },
     { d: ellipsePath(scx, project(W / 2, 0, 0)[1] - 6, 150, 14), fill: rad('pbShadowNear', [scx, project(W / 2, 0, 0)[1] - 6], 150, 14, [[0, '#000', 0.32], [1, '#000', 0]]) },
   ];
-  // Fötterna, två som syns.
-  for (const fx of [16, W - 16]) {
-    const [x, y] = project(fx, 0, 4);
-    shadow.push({ d: ellipsePath(x, y + 1.2, 7, 2.4), fill: '#2b241d', opacity: 0.9 });
-  }
+  // Ingen fot: bottenplattan sitter i liv med lådans botten (`bottomPlate`).
 
-  // ── Inredningen: botten, bakväggen och vänster innervägg ──
-  const floor = roundedFace(top(F), T, W - T, T, D - T, [0, 0, 0, 0]);
-  const back = roundedFace(front(D - T), T, W - T, F, H, [0, 0, 0, 0]);
-  const leftWall = roundedFace(side(T), T, D - T, F, H, [0, 0, 0, 0]);
+  // ── Inredningen: täckplattan, bakväggen och vänster innervägg ──
+  // Telefonen ligger på täckplattan, 24 mm under kanten — elektroniken bor
+  // under den. Stoppet tvärs över plattan, med en lucka för laddkabeln, tar
+  // emot telefonens nederkant.
+  const floor = roundedFace(top(COVER), T, W - T, T, D - T, [5, 5, 5, 5]);
+  const back = roundedFace(front(D - T), T, W - T, COVER, H, [0, 0, 0, 0]);
+  const leftWall = roundedFace(side(T), T, D - T, COVER, H, [0, 0, 0, 0]);
   const interior: Prim[] = [
-    { d: pathOf(floor), fill: '#6a4d30' },
-    { d: pathOf(back), fill: lin('pbBack', project(0, H, D - T), project(0, F + 20, D - T), [[0, '#d2b48a'], [1, '#8b6a44']]) },
-    { d: pathOf(leftWall), fill: lin('pbLeft', project(T, H, D / 2), project(T, F + 18, D / 2), [[0, '#b99668'], [1, '#6d5034']]) },
+    { d: pathOf(floor), fill: lin('pbCover', project(T, COVER, D - T), project(W - T, COVER, T), [[0, '#5e4329'], [1, '#76573a']]) },
+    { d: pathOf(back), fill: lin('pbBack', project(0, H, D - T), project(0, COVER, D - T), [[0, '#d2b48a'], [1, '#8b6a44']]) },
+    { d: pathOf(leftWall), fill: lin('pbLeft', project(T, H, D / 2), project(T, COVER, D / 2), [[0, '#b99668'], [1, '#6d5034']]) },
     // Hörnet där väggarna möts är mörkare.
-    { d: pathOf([project(T, H, D - T), project(T, F, D - T)], false), stroke: '#4a321c', sw: 1.2, opacity: 0.35 },
-    ...grain(front(D - T), T, W - T, F + 30, H, 9, 41),
+    { d: pathOf([project(T, H, D - T), project(T, COVER, D - T)], false), stroke: '#4a321c', sw: 1.2, opacity: 0.35 },
   ];
+  // Stoppet: 5 djupt, 4 högt, 90 långt tvärs över, med en lucka på 16 i mitten.
+  const SX0 = PHONE.x1, SX1 = PHONE.x1 + 5, SY = COVER + 4;
+  for (const [z0, z1] of [[D / 2 - 45, D / 2 - 8], [D / 2 + 8, D / 2 + 45]]) {
+    interior.push(
+      { d: pathOf(roundedFace(front(z0), SX0, SX1, COVER, SY, [0, 0, 1.5, 1.5])), fill: '#4c3520' },
+      { d: pathOf(roundedFace(side(SX1), z0, z1, COVER, SY, [0, 0, 1.5, 1.5])), fill: '#5a3f26' },
+      { d: pathOf(roundedFace(top(SY), SX0, SX1, z0, z1, [1.5, 1.5, 1.5, 1.5])), fill: '#8f6c46' },
+    );
+  }
 
   // ── Telefonen, hållen ovanför lådan: ryggen med taggen upp (`phone`)
   // eller skärmen upp (`phoneFront`). Den vänds innan den läggs ner, så att
@@ -253,24 +235,28 @@ export function buildPodBoxArt(): Art {
   // upplyst glas, ljusa upptill och djupare nedtill, med ett sken bakom, på
   // en navy som mörknar nedåt (assets/images/icon.png).
   // Längst ner på telefonen: kameran sitter i `x0`-änden, som är toppen.
-  const tagC = { x: P.x1 - 24, z: 56 };
+  const tagC = { x: P.x1 - TAG_FROM_BOTTOM, z: (P.z0 + P.z1) / 2 };
   const tz = top0 + 0.5;
+  // Dekalens skala. Den ritades med radien 16,3 (kanten), men mitten sitter
+  // 16 mm från telefonens nederkant (CAD:ens `tagFromBottom`), så den stack
+  // ut över kanten. Med 0,85 är kanten 13,9 — knappt 2 mm innanför.
+  const TK = 0.85;
   const bar = (x0: number, x1: number, grow = 0) =>
-    pathOf(roundedFace(top(tz + 0.1), x0 - grow, x1 + grow, tagC.z - 7.5 - grow, tagC.z + 7.5 + grow, [1.8 + grow, 1.8 + grow, 1.8 + grow, 1.8 + grow]));
+    pathOf(roundedFace(top(tz + 0.1), x0 - grow, x1 + grow, tagC.z - 7.5 * TK - grow, tagC.z + 7.5 * TK + grow, [1.8 * TK + grow, 1.8 * TK + grow, 1.8 * TK + grow, 1.8 * TK + grow]));
   // Dekalen är ett eget lager (`tag`), så att den kan klistras på i scenen.
   const tag: Prim[] = [
-    { d: pathOf(ellipseInPlane(top(top0 + 0.4), tagC.x + 0.8, tagC.z - 1.2, 16.5)), fill: '#000', opacity: 0.35 },
+    { d: pathOf(ellipseInPlane(top(top0 + 0.4), tagC.x + 0.8 * TK, tagC.z - 1.2 * TK, 16.5 * TK)), fill: '#000', opacity: 0.35 },
     // En ljus kant runt dekalen, så att den syns mot den mörka glasryggen.
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 16.3)), fill: lin('pbTagRim', project(tagC.x, tz, tagC.z + 16), project(tagC.x, tz, tagC.z - 16), [[0, '#f4f8ff'], [1, '#9fb3cf']]) },
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15)), fill: lin('pbTag', project(tagC.x, tz, tagC.z + 15), project(tagC.x, tz, tagC.z - 15), [[0, '#2b4b98'], [0.55, '#1a3172'], [1, '#0b1636']]) },
+    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 16.3 * TK)), fill: lin('pbTagRim', project(tagC.x, tz, tagC.z + 16 * TK), project(tagC.x, tz, tagC.z - 16 * TK), [[0, '#f4f8ff'], [1, '#9fb3cf']]) },
+    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15 * TK)), fill: lin('pbTag', project(tagC.x, tz, tagC.z + 15 * TK), project(tagC.x, tz, tagC.z - 15 * TK), [[0, '#2b4b98'], [0.55, '#1a3172'], [1, '#0b1636']]) },
     // PAUSE-glöden bakom strecken.
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 11)), fill: rad('pbTagGlow', project(tagC.x, tz, tagC.z), 11, 4, [[0, '#4f86c6', 0.75], [1, '#4f86c6', 0]]) },
+    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 11 * TK)), fill: rad('pbTagGlow', project(tagC.x, tz, tagC.z), 11 * TK, 4 * TK, [[0, '#4f86c6', 0.75], [1, '#4f86c6', 0]]) },
     // Strecken: ett mjukt sken runt, sedan glaset.
-    { d: bar(tagC.x - 6, tagC.x - 2, 1.4), fill: '#9fd0ff', opacity: 0.22 },
-    { d: bar(tagC.x + 2, tagC.x + 6, 1.4), fill: '#9fd0ff', opacity: 0.22 },
-    { d: bar(tagC.x - 6, tagC.x - 2), fill: lin('pbTagBar', project(tagC.x, tz, tagC.z + 7.5), project(tagC.x, tz, tagC.z - 7.5), [[0, '#e6f2ff'], [0.45, '#a6d0ff'], [1, '#5e9de6']]) },
-    { d: bar(tagC.x + 2, tagC.x + 6), fill: 'url(#pbTagBar)' },
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15)), stroke: '#8cbcff', sw: 0.5, opacity: 0.45 },
+    { d: bar(tagC.x - 6 * TK, tagC.x - 2 * TK, 1.4 * TK), fill: '#9fd0ff', opacity: 0.22 },
+    { d: bar(tagC.x + 2 * TK, tagC.x + 6 * TK, 1.4 * TK), fill: '#9fd0ff', opacity: 0.22 },
+    { d: bar(tagC.x - 6 * TK, tagC.x - 2 * TK), fill: lin('pbTagBar', project(tagC.x, tz, tagC.z + 7.5 * TK), project(tagC.x, tz, tagC.z - 7.5 * TK), [[0, '#e6f2ff'], [0.45, '#a6d0ff'], [1, '#5e9de6']]) },
+    { d: bar(tagC.x + 2 * TK, tagC.x + 6 * TK), fill: 'url(#pbTagBar)' },
+    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15 * TK)), stroke: '#8cbcff', sw: 0.5, opacity: 0.45 },
   ];
   // Skenet på dekalens plats när kameran visar den: fyllda ellipser staplade
   // på varandra och inte en radiell toning — en utdragen radiell toning
@@ -278,99 +264,166 @@ export function buildPodBoxArt(): Art {
   // starkast. Utan dekal visar det var den ska sitta; med dekal ligger den
   // ovanpå skenet (eget lager i scenen) och bleks inte.
   const tagGlow: Prim[] = Array.from({ length: 18 }, (_, i) => ({
-    d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 17 + i * 0.6)),
+    d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, (17 + i * 0.6) * TK)),
     fill: '#8cc4ff',
     opacity: 0.035,
   }));
 
-  // ── Kroppen: framsidan, gaveln, väggarnas överkant, displayen, skårorna ──
-  // Nere till höger är hörnet nästan rakt, som gavelns: där fortsätter
-  // underkanten in i gaveln, och en rundning hade lämnat gavelns hörn som en
-  // spets under den. Till vänster syns ingen gavel, och där får hörnet runda.
-  const frontFace = roundedFace(front(0), 0, W, 0, H, [6, 1.5, 1.5, 1.5]);
-  const sideFace = roundedFace(side(W), 0, D, 0, H, [1.5, 3, 1.5, 1.5]);
-  const rimOuter = roundedFace(top(H), 0, W, 0, D, [3, 3, 3, 3]);
-  const rimInner = roundedFace(top(H), T, W - T, T, D - T, [1, 1, 1, 1]);
+  // ── Kroppen: framsidan, de rundade hörnen, gaveln, överkanten ──
+  // Hörnen är lodräta cylindrar med radien `CR`: framsidan och gaveln är
+  // platta mellan dem.
+  //
+  // **Manteln är en enda form**, inte framsida + hörn + kortsida bredvid
+  // varandra: två ytor som bara nuddar varandra får en ljus linje av
+  // kantutjämningen, och den syntes där hörnet börjar böja. Formen går från
+  // vänstra hörnets siluett, längs framsidan, runt högra hörnet och kortsidan
+  // till bakre hörnets siluett. Toningarna läggs ovanpå som hela former med
+  // en enda toning var, med noll där de börjar, så att inget steg syns.
+  const Q = Math.PI / 2;
+  // Siluettvinkeln: där en lodrät cylinder slutar synas i snedprojektionen.
+  // Bortom den vetter hörnet bort, och ritades bågen ändå hela vägen stack
+  // den ut en knapp enhet över och under kanten (en "elefantfot" nederst,
+  // små utbuktningar vid locket).
+  const SIL = Math.atan(KX);
+  const arc = (cx: number, cz: number, a0: number, a1: number, y: number, n = 12): Pt[] =>
+    Array.from({ length: n + 1 }, (_, i) => {
+      const a = a0 + ((a1 - a0) * i) / n;
+      return project(cx + CR * Math.cos(a), y, cz + CR * Math.sin(a));
+    });
+  /** Mantelns kant på en höjd: vänster hörn → framsidan → höger hörn → kortsidan → bakre hörnet. */
+  const rimEdge = (y: number): Pt[] => [
+    ...arc(CR, CR, 2 * Q + SIL, 3 * Q, y),
+    ...arc(W - CR, CR, 3 * Q, 4 * Q, y),
+    ...arc(W - CR, D - CR, 0, SIL, y),
+  ];
+  /** Manteln mellan två höjder, som en form. */
+  const wrap = (y0: number, y1: number): Pt[] => [...rimEdge(y1), ...rimEdge(y0).reverse()];
+  /** Bara den högra delen: högra hörnet, kortsidan och bakre hörnet. */
+  const rightPart = (y0: number, y1: number): Pt[] => {
+    const e = (y: number) => [...arc(W - CR, CR, 3 * Q, 4 * Q, y), ...arc(W - CR, D - CR, 0, SIL, y)];
+    return [...e(y1), ...e(y0).reverse()];
+  };
+  /** Bara vänstra hörnet. */
+  const leftPart = (y0: number, y1: number): Pt[] =>
+    [...arc(CR, CR, 2 * Q + SIL, 3 * Q, y1), ...arc(CR, CR, 2 * Q + SIL, 3 * Q, y0).reverse()];
+  // Skuggan som djupnar när manteln vänder sig bort åt höger: noll där
+  // framsidan slutar, 0,4 där kortsidan börjar, 0,62 längst bak.
+  const xs = {
+    r0: project(W - CR, 0, 0)[0],
+    r1: project(W, 0, CR)[0],
+    r2: project(W - CR + CR * Math.cos(SIL), 0, D - CR + CR * Math.sin(SIL))[0],
+    l0: project(CR + CR * Math.cos(2 * Q + SIL), 0, CR + CR * Math.sin(2 * Q + SIL))[0],
+    l1: project(CR, 0, 0)[0],
+  };
+  const turn = (id: string, c: string): string =>
+    lin(id, [xs.r0, 0], [xs.r2, 0], [[0, c, 0], [(xs.r1 - xs.r0) / (xs.r2 - xs.r0), c, 0.4], [1, c, 0.62]]);
+  const turnLeft = (id: string, c: string): string =>
+    lin(id, [xs.l0, 0], [xs.l1, 0], [[0, c, 0.3], [1, c, 0]]);
+
+  const rimOuter = roundedFace(top(H), 0, W, 0, D, [CR, CR, CR, CR]);
+  const rimInner = roundedFace(top(H), T, W - T, T, D - T, [5, 5, 5, 5]);
   const body: Prim[] = [
-    { d: pathOf(sideFace), fill: lin('pbSide', project(W, H, 0), project(W, 0, D), [[0, '#cdae82'], [1, '#a88559']]) },
-    ...grain(side(W), 0, D, 0, H, 34, 7),
-    { d: pathOf(frontFace), fill: lin('pbFront', project(0, H, 0), project(0, 0, 0), [[0, '#e2c8a2'], [0.7, '#d2b388'], [1, '#c3a173']]) },
-    ...grain(front(0), 0, W, 0, H, 64, 3),
-    // Fönsterljuset från vänster tonar ut över framsidan.
-    { d: pathOf(frontFace), fill: lin('pbLight', project(0, H / 2, 0), project(W, H / 2, 0), [[0, '#fff8ec', 0.16], [0.5, '#fff8ec', 0], [1, '#3a2510', 0.06]]) },
-    // Den rundade lodräta kanten mellan framsida och gavel fångar ljuset.
-    { d: pathOf(roundedFace(front(0), W - 7, W, 1, H - 1, [0, 1.5, 0, 0])), fill: lin('pbEdge', project(W - 7, 0, 0), project(W, 0, 0), [[0, '#fff3dd', 0], [0.6, '#fff3dd', 0.35], [1, '#b8946a', 0.3]]) },
-    { d: pathOf(roundedFace(front(0), 0, 5, 1, H - 1, [5, 0, 0, 0])), fill: lin('pbEdgeL', project(0, 0, 0), project(5, 0, 0), [[0, '#8a6a44', 0.28], [1, '#8a6a44', 0]]) },
-    // Studsljus från bordet nederst.
-    { d: pathOf(roundedFace(front(0), 0, W, 0, 9, [6, 1.5, 0, 0])), fill: lin('pbFoot', project(0, 0, 0), project(0, 9, 0), [[0, '#3a2510', 0.22], [1, '#3a2510', 0]]) },
-    // Väggarnas överkant, ändträ, syns när locket är av.
-    { d: pathOf(rimOuter) + pathOf(rimInner), fill: '#e9d4b0', evenOdd: true },
+    { d: pathOf(wrap(0, H)), fill: lin('pbFront', project(0, H, 0), project(0, 0, 0), [[0, '#e2c8a2'], [0.7, '#d2b388'], [1, '#c3a173']]) },
+    // Fönsterljuset från vänster tonar ut över manteln.
+    { d: pathOf(wrap(0, H)), fill: lin('pbLight', [OX, 0], [OX + W, 0], [[0, '#fff8ec', 0.16], [0.5, '#fff8ec', 0], [1, '#3a2510', 0.06]]) },
+    { d: pathOf(rightPart(0, H)), fill: turn('pbTurn', '#a88559') },
+    { d: pathOf(leftPart(0, H)), fill: turnLeft('pbTurnL', '#a88559') },
+    // Fasen längs botten: bara en aning mörkare, som en mjuk skugga nedåt.
+    { d: pathOf(wrap(0, CH)), fill: '#8a6842', opacity: 0.16 },
+    // Väggarnas överkant, syns när locket är av.
+    { d: pathOf(rimOuter) + pathOf(rimInner), fill: '#e4cba6', evenOdd: true },
     { d: pathOf(rimInner), stroke: '#8a6a44', sw: 0.7, opacity: 0.45 },
-    // Skarven under locket.
-    { d: pathOf([project(1, H, 0), project(W, H, 0), project(W, H, D - 1)], false), stroke: '#5c3f22', sw: 1, opacity: 0.4 },
+    // Skarven under locket, obruten runt hela kanten. Den börjar en bit in
+    // från vänstra siluetten (`slice(3)`): en linje med bredd som börjar
+    // precis i kanten stack ut som en liten krok.
+    { d: pathOf(rimEdge(H).slice(3), false), stroke: '#5c3f22', sw: 1, opacity: 0.4 },
   ];
 
-  // Skårorna på gaveln — pausens två streck, utsågade i träet.
-  for (const zc of [D / 2 - 9, D / 2 + 9]) {
-    const slot = roundedFace(side(W), zc - 3.2, zc + 3.2, 24, 56, [3.2, 3.2, 3.2, 3.2]);
-    const lip = roundedFace(side(W), zc - 3.2, zc + 3.2, 23, 27, [2, 2, 2, 2]);
-    body.push(
-      { d: pathOf(lip), fill: '#f0dcbc', opacity: 0.7 },
-      { d: pathOf(slot), fill: lin(`pbSlot${zc}`, project(W, 56, zc), project(W, 24, zc), [[0, '#2a1a0c'], [1, '#5a3c20']]) },
-    );
-  }
-
-  // Displayen: en tunn, platt ram i mörkt grått ända in till skärmen (på
-  // begäran: först polerat silver med fasning och glans, sedan platt). Ramen
-  // täcker akrylkanterna — skärmen sitter direkt i den.
-  const scr = { u0: 86, u1: 150, v0: 21, v1: 41 };
-  const R = (a: number) => [a, a, a, a] as [number, number, number, number];
-  const face = (g: number, r: number) => roundedFace(front(0), scr.u0 - g, scr.u1 + g, scr.v0 - g, scr.v1 + g, R(r));
-  const frameOuter = face(3.2, 1.8);
-  const frameInner = face(1.6, 0.8);
-  // Skärmen sitter en halv centimeter in i lådan (`SINK`), inte i ramens plan.
-  // Sett lite ovanifrån och från höger syns då urtagets botten och vänstra
-  // vägg, och ramen skär över skärmens övre och högra kant.
-  const SINK = 4;
-  const o = { u0: scr.u0 - 1.6, u1: scr.u1 + 1.6, v0: scr.v0 - 1.6, v1: scr.v1 + 1.6 };
+  // ── Gaveln: USB-uttaget nere och hålet för laddkabeln uppe ──
+  // Båda mitt på gaveln (`usbY`, laddhålet på stoppets gavel). USB-C:
+  // öppningen 9,4 × 3,65 med metallhylsan i, 20 över botten. Laddhålet:
+  // 14 × 10 med radien 3, i höjd med telefonens laddport.
+  const zc = D / 2;
+  const usb = roundedFace(side(W), zc - 4.7, zc + 4.7, 20 - 1.83, 20 + 1.83, [1.8, 1.8, 1.8, 1.8]);
+  const usbHole = roundedFace(side(W), zc - 3.6, zc + 3.6, 20 - 0.9, 20 + 0.9, [0.9, 0.9, 0.9, 0.9]);
+  const chargeY = COVER + 5.5 + 5;
+  const charge = roundedFace(side(W), zc - 7, zc + 7, chargeY - 5, chargeY + 5, [3, 3, 3, 3]);
+  const chargeLip = roundedFace(side(W), zc - 7, zc + 7, chargeY - 5.8, chargeY - 3.6, [2, 2, 2, 2]);
   body.push(
+    { d: pathOf(usb), fill: lin('pbUsb', project(W, 22, zc), project(W, 18, zc), [[0, '#c9ced4'], [1, '#7c838b']]) },
+    { d: pathOf(usbHole), fill: '#111318' },
+    { d: pathOf(chargeLip), fill: '#f0dcbc', opacity: 0.6 },
+    { d: pathOf(charge), fill: lin('pbCharge', project(W, chargeY + 5, zc), project(W, chargeY - 5, zc), [[0, '#2a1a0c'], [1, '#5a3c20']]) },
+  );
+
+  // ── Displayen: ett fönster i träet, ingen ram ──
+  // 44 × 23 mitt på framsidan, mitten 23 över botten (kortets ficka börjar på
+  // 10, kortet är 26 högt). Fasen på 1 runt fönstret är ljust ändträ, och
+  // skärmen sitter 2 mm in (`displayRecess`): sett lite ovanifrån och från
+  // höger syns urtagets golv och vänstra vägg.
+  const winC = { u: W / 2, v: 10 + 26.3 / 2 };
+  const scr = { u0: winC.u - 22, u1: winC.u + 22, v0: winC.v - 11.5, v1: winC.v + 11.5 };
+  const RR = (a: number) => [a, a, a, a] as [number, number, number, number];
+  const CHW = 1;
+  const SINK = 2;
+  body.push(
+    // Fasen: en ljus ram av ändträ, lite större än fönstret.
+    { d: pathOf(roundedFace(front(0), scr.u0 - CHW, scr.u1 + CHW, scr.v0 - CHW, scr.v1 + CHW, RR(2))), fill: lin('pbChamfer', project(0, scr.v1 + CHW, 0), project(0, scr.v0 - CHW, 0), [[0, '#9b7a52'], [0.5, '#e6cfa8'], [1, '#f3e3c6']]) },
     // Urtagets botten (bakom skärmen), golv och vänstra vägg.
-    { d: pathOf(roundedFace(front(SINK), o.u0, o.u1, o.v0, o.v1, R(0.8))), fill: '#05070a' },
-    { d: pathOf([project(o.u0, o.v0, 0), project(o.u1, o.v0, 0), project(o.u1, o.v0, SINK), project(o.u0, o.v0, SINK)]), fill: lin('pbRecessFloor', project(0, o.v0, 0), project(0, o.v0, SINK), [[0, '#4a4f56'], [1, '#1d2025']]) },
-    { d: pathOf([project(o.u0, o.v0, 0), project(o.u0, o.v1, 0), project(o.u0, o.v1, SINK), project(o.u0, o.v0, SINK)]), fill: lin('pbRecessWall', project(o.u0, 0, 0), project(o.u0, 0, SINK), [[0, '#2c3036'], [1, '#121418']]) },
-    { d: pathOf(roundedFace(front(SINK), scr.u0, scr.u1, scr.v0, scr.v1, R(0.5))), fill: '#03060e' },
-    // Ramen, ovanpå: en aning glans, ljusare upptill än nedtill och en svag
-    // ljus linje i överkanten. Inget mer — ramen ska vara lugn.
-    {
-      d: pathOf(frameOuter) + pathOf(frameInner),
-      evenOdd: true,
-      fill: lin('pbFrame', project(0, scr.v1 + 3.2, 0), project(0, scr.v0 - 3.2, 0), [[0, '#9aa0a7'], [0.45, '#7d838a'], [1, '#6c7279']]),
-    },
-    { d: pathOf([project(scr.u0 - 1.6, scr.v1 + 3.05, 0), project(scr.u1 + 1.6, scr.v1 + 3.05, 0)], false), stroke: '#ffffff', sw: 0.3, opacity: 0.35 },
+    { d: pathOf(roundedFace(front(SINK), scr.u0, scr.u1, scr.v0, scr.v1, RR(1))), fill: '#05070a' },
+    { d: pathOf([project(scr.u0, scr.v0, 0), project(scr.u1, scr.v0, 0), project(scr.u1, scr.v0, SINK), project(scr.u0, scr.v0, SINK)]), fill: '#b89668' },
+    { d: pathOf([project(scr.u0, scr.v0, 0), project(scr.u0, scr.v1, 0), project(scr.u0, scr.v1, SINK), project(scr.u0, scr.v0, SINK)]), fill: '#6d5034' },
+    { d: pathOf(roundedFace(front(SINK), scr.u0, scr.u1, scr.v0, scr.v1, RR(1))), fill: '#03060e' },
   );
   // Skärmens yta, där displayens innehåll ritas: i det nedsänkta planet.
   const [sx0, sy1] = project(scr.u0, scr.v1, SINK);
   const [sx1, sy0] = project(scr.u1, scr.v0, SINK);
 
-  // ── Locket, stängt ──
-  const L0 = -1, L1 = W + 1, Z0 = -1, Z1 = D + 1, LY = H, LT = H + LID;
-  const lidFront = roundedFace(front(Z0), L0, L1, LY, LT, [1, 1, 3, 3]);
-  const lidSide = roundedFace(side(L1), Z0, Z1, LY, LT, [1, 1, 2.5, 3]);
-  const lidTop = roundedFace(top(LT), L0, L1, Z0, Z1, [8, 8, 8, 8]);
+  // ── Locket, stängt: samma mantel, fasen längs överkanten och pausmärket
+  // nedsänkt mitt på ovansidan (6 × 24, glipan 6, 2,5 djupt). ──
+  // Fasen ritas som en mjuk ljuskant överst på manteln, inte som ett eget
+  // plan: som eget plan blev den en liten avsats vid hörnen. På 3,5 mm syns
+  // den ändå mest som ljus. Den är fem tunna remsor med avtagande ljus,
+  // var och en manteln mellan två höjder, så att den följer kanten runt
+  // hörnet och längs kortsidan.
+  const LY = H, LT = H + LID;
+  const lidTop = roundedFace(top(LT), 0, W, 0, D, RR(CR));
+  const BEVEL_STRIPS = 5;
   const lid: Prim[] = [
-    { d: pathOf(lidSide), fill: lin('pbLidSide', project(L1, LT, 0), project(L1, LY, D), [[0, '#d8bb92'], [1, '#b18e62']]) },
-    ...grain(side(L1), Z0, Z1, LY, LT - 2, 5, 19),
+    { d: pathOf(wrap(LY, LT)), fill: lin('pbLidFront', project(0, LT, 0), project(0, LY, 0), [[0, '#ecd7b5'], [0.25, '#dcc199'], [1, '#cfb085']]) },
+    { d: pathOf(rightPart(LY, LT)), fill: turn('pbLidTurn', '#b18e62') },
+    { d: pathOf(leftPart(LY, LT)), fill: turnLeft('pbLidTurnL', '#b18e62') },
+    ...Array.from({ length: BEVEL_STRIPS }, (_, i) => ({
+      d: pathOf(wrap(LT - ((i + 1) * CH) / BEVEL_STRIPS, LT - (i * CH) / BEVEL_STRIPS)),
+      fill: '#fff4e0',
+      opacity: 0.42 * (1 - i / BEVEL_STRIPS),
+    })),
     { d: pathOf(lidTop), fill: lin('pbLidTop', project(0, LT, 0), project(W, LT, D), [[0, '#f0dcbb'], [0.6, '#e4cba5'], [1, '#d4b78e']]) },
-    ...grain(top(LT), L0, L1, Z0, Z1, 70, 11),
-    { d: pathOf(lidFront), fill: lin('pbLidFront', project(0, LT, Z0), project(0, LY, Z0), [[0, '#ecd7b5'], [0.25, '#dcc199'], [1, '#cfb085']]) },
-    ...grain(front(Z0), L0, L1, LY, LT - 2, 12, 23),
-    // Den rundade kanten mellan topp och framsida: ett ljust band.
-    { d: pathOf(roundedFace(front(Z0), L0 + 3, L1 - 3, LT - 2.5, LT, [0, 0, 2.5, 2.5])), fill: lin('pbBevel', project(0, LT - 2.5, Z0), project(0, LT, Z0), [[0, '#fff6e4', 0], [1, '#fff6e4', 0.5]]) },
-    { d: pathOf(roundedFace(top(LT), L0 + 4, L1 - 4, Z0, Z0 + 5, [0, 0, 0, 0])), fill: '#fff8ea', opacity: 0.28 },
-    { d: pathOf(roundedFace(side(L1), Z0 + 2, Z1 - 3, LT - 2, LT, [0, 0, 2, 2])), fill: '#fff4dc', opacity: 0.2 },
-    // Lockets underkant.
-    { d: pathOf([project(L0 + 1, LY, Z0), project(L1, LY, Z0), project(L1, LY, Z1 - 1)], false), stroke: '#5c3f22', sw: 1.1, opacity: 0.5 },
+    // Lockets underkant, obruten runt hela kanten — rak på framsidan och
+    // böjd runt hörnen, som skarven den ligger på.
+    { d: pathOf(rimEdge(LY).slice(3), false), stroke: '#5c3f22', sw: 1.1, opacity: 0.5 },
   ];
+  // Pausmärket: två streck nedsänkta 2,5. Botten i ett nedsänkt streck syns
+  // 2,5 lägre på skärmen, och det är samma punkt som ovansidans plan 2,5/KY
+  // längre fram och 2,5·KX/KY längre åt höger. Därför ritas allt i
+  // ovansidans plan: öppningen (bakväggen, som vetter mot betraktaren),
+  // vänsterväggen som ett band, och den synliga botten — öppningen minus
+  // de två banden. Att rita botten i sitt eget plan gav en förskjuten form
+  // som stack ut under öppningen.
+  const SD = 2.5;
+  const dz = SD / KY;          // bakväggen, i ovansidans z
+  const dx = (SD / KY) * KX;   // vänsterväggen, i ovansidans x
+  for (const bx of [W / 2 - 6, W / 2 + 6]) {
+    const x0 = bx - 3, x1 = bx + 3, z0 = D / 2 - 12, z1 = D / 2 + 12;
+    lid.push(
+      // Öppningen = bakväggen, i skugga.
+      { d: pathOf(roundedFace(top(LT), x0, x1, z0, z1, RR(0.8))), fill: '#a3825a' },
+      // Vänsterväggen vetter åt höger, som gaveln.
+      { d: pathOf(roundedFace(top(LT), x0, Math.min(x1, x0 + dx), z0, z1 - dz, RR(0.6))), fill: '#b8966b' },
+      // Botten, som får ljus ovanifrån men ligger i skuggan av kanten.
+      { d: pathOf(roundedFace(top(LT), Math.min(x1, x0 + dx), x1, z0, z1 - dz, RR(0.6))), fill: '#d3b78f' },
+    );
+  }
 
   return {
     grads,

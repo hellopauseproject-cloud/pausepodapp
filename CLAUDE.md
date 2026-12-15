@@ -997,9 +997,16 @@ lådan skickas snart, och den som inte har en ska vilja ha en.
   tillbaka, och lådan säger **HI, <NAMN>** → locket på, och den första
   pausen startar (bocken, märket) som i ritualen. **DONE** står i grönt (november 2026, på begäran).
 - **Lådan är ritad, inte fotograferad** — geometrin i
-  [lib/podBoxArt.ts](lib/podBoxArt.ts) (ren data i snedprojektion, efter
-  fotona: ljus ek med ådring, rundade kanter, skårorna på gaveln, en tunn, platt mörkgrå ram runt displayen;
-  ingen sladd, för lådan behöver ingen) och rörelsen i
+  [lib/podBoxArt.ts](lib/podBoxArt.ts) (ren data i snedprojektion, **i
+  CAD:ens millimeter** sedan december 2026, på begäran: `pausepod_box.py` i
+  lådans CAD-mapp — 220 × 130 × 70, locket 14, hörnradien 16, fasen 3,5
+  längs botten och lockets överkant, displayfönstret 44 × 23 i träet med en
+  fas och skärmen 2 mm in, utan ram, pausmärket nedsänkt i locket, USB-uttaget
+  och laddhålet på högra gaveln, telefonen på täckplattan mot stoppet.
+  Materialet är slätt beige utan ådring (på begäran; ekens ådring togs bort),
+  bara ljuset ger formen; ingen sladd, för lådan behöver ingen. Skårorna på gaveln och den grå ramen finns inte på lådan och är
+  borta. Displayens text blev ungefär en tredjedel mindre med det smalare
+  fönstret) och rörelsen i
   [components/pod-box-stage.tsx](components/pod-box-stage.tsx). Scenen tar ett
   *läge* (lock, telefon och vilken sida som är upp, display, kamera) och
   glider dit; tidslinjen bor i sidan. Kameran zoomar bara in på taggen —
@@ -1026,7 +1033,8 @@ lådan skickas snart, och den som inte har en ska vilja ha en.
   i telefonens fulla storlek och skalas ner; topbaren, flikraden och
   pauskortet är avskrivna med samma mått. Ändras Hem eller statistiken ska
   kopian följa med.
-- Locket är 12 och displayen 20 av kroppens 74 enheter, på begäran.
+- Måtten är CAD:ens (locket 14 av kroppens 70, fönstret 23 högt). De var
+  förut 12 och 20 av 74, på begäran; CAD:en vann på begäran.
 
 BLE: Service UUID `12345678-1234-1234-1234-123456789012`,
 Characteristic UUID `abcdefab-cdef-abcd-efab-cdefabcdefab` (notify + write).
