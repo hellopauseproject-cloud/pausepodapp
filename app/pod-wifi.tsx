@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PodBoxIcon } from '../components/pod-box-icon';
+import { PodInGlow } from '../components/pod-glow';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useBLEControl, type WifiNetwork } from '../context/BLEContext';
@@ -127,21 +127,25 @@ function PodWifiScreen() {
   let full: { word: string; line: string; action?: { label: string; onPress: () => void } } | null = null;
   if (!isConnected) {
     full = {
-      word: isScanning ? 'LOOKING' : 'NOT NEARBY',
+      word: isScanning ? 'SEARCHING' : 'NOT NEARBY',
       line: 'Open the lid, stay close.',
       action: isScanning ? undefined : { label: 'Connect', onPress: connectToPausePod },
     };
   } else if (status === 'idle' || status === 'starting') {
-    full = { word: 'WAKING THE POD', line: '' };
+    full = { word: 'WAKING THE POD', line: 'A code shows up on its screen.' };
   } else if (status === 'unsupported') {
     full = {
       word: 'UPDATE THE POD',
       line: 'Older pod software. Scan the code on its screen instead.',
     };
   } else if (status === 'connecting') {
-    full = { word: 'CONNECTING', line: 'Watch the pod.' };
+    full = { word: 'CONNECTING', line: joinedSsid ? `Joining ${joinedSsid}…` : 'Watch the pod.' };
   } else if (status === 'ok') {
-    full = { word: 'CONNECTED', line: joinedSsid, action: { label: 'Done', onPress: back } };
+    full = {
+      word: 'CONNECTED',
+      line: joinedSsid ? `Online on ${joinedSsid}.` : 'Your pod is online.',
+      action: { label: 'Done', onPress: back },
+    };
   } else if (status === 'locked') {
     full = {
       word: 'TOO MANY TRIES',
@@ -149,7 +153,7 @@ function PodWifiScreen() {
       action: { label: 'Start again', onPress: beginWifiSetup },
     };
   } else if (status === 'expired') {
-    full = { word: 'TIMED OUT', line: '', action: { label: 'Start again', onPress: beginWifiSetup } };
+    full = { word: 'TIMED OUT', line: 'The pod stopped waiting.', action: { label: 'Start again', onPress: beginWifiSetup } };
   } else if (status === 'busy') {
     full = {
       word: 'POD IS BUSY',
@@ -175,6 +179,12 @@ function PodWifiScreen() {
           ? 'Lost the pod. Try again.'
           : '';
 
+  const busy = status === 'connecting' || status === 'starting' || status === 'idle'
+    || (!isConnected && isScanning);
+  const heroColor = status === 'locked' || status === 'busy' || (!isConnected && !isScanning)
+    ? Palette.warning
+    : Palette.hue;
+
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
@@ -184,34 +194,30 @@ function PodWifiScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.gutter}>
-          <TouchableOpacity
-            style={styles.backBtn}
-            onPress={choice && !full ? () => setChoice(null) : back}
-            activeOpacity={0.7}
-            accessibilityLabel="Back"
-          >
-            <FontAwesome5 name="arrow-left" size={16} color={Palette.hue} />
-          </TouchableOpacity>
-
-          <Text style={styles.title}>{'SET UP\nWI-FI'}</Text>
+          <View style={styles.topRow}>
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={choice && !full ? () => setChoice(null) : back}
+              activeOpacity={0.7}
+              accessibilityLabel="Back"
+            >
+              <FontAwesome5 name="arrow-left" size={16} color={Palette.hue} />
+            </TouchableOpacity>
+            <Text style={styles.kicker}>SET UP WI-FI</Text>
+            <View style={styles.backBtn} />
+          </View>
 
           {full ? (
-            <>
-              <View style={styles.answer}>
-                <PodBoxIcon width={52} />
-                <View style={styles.answerText}>
-                  <Text style={[styles.word, status === 'locked' && { color: Palette.warning }]}>
-                    {full.word}
-                  </Text>
-                </View>
-                {(status === 'connecting' || status === 'starting' || (!isConnected && isScanning)) && (
-                  <ActivityIndicator color={Palette.hue} />
-                )}
-              </View>
+            // Ett läge i taget, som statussidan: lådan i sitt sken, ordet,
+            // en rad, och knappen om det finns något att göra.
+            <View style={styles.hero}>
+              <PodInGlow color={heroColor} />
+              <Text style={[styles.word, { color: heroColor }]}>{full.word}</Text>
               {!!full.line && <Text style={styles.line}>{full.line}</Text>}
+              {busy && <ActivityIndicator color={Palette.hue} style={styles.spinner} />}
               {full.action && (
                 <TouchableOpacity
-                  style={styles.btn}
+                  style={[styles.btn, styles.btnFull]}
                   onPress={full.action.onPress}
                   activeOpacity={0.8}
                   accessibilityRole="button"
@@ -219,10 +225,14 @@ function PodWifiScreen() {
                   <Text style={styles.btnText}>{full.action.label}</Text>
                 </TouchableOpacity>
               )}
-            </>
+            </View>
           ) : !choice ? (
             <>
-              <Text style={styles.line}>Choose the Wi-Fi at home.</Text>
+              <View style={styles.head}>
+                <PodInGlow color={Palette.hue} scale={0.5} />
+                <Text style={styles.headWord}>CHOOSE A NETWORK</Text>
+                <Text style={styles.line}>The Wi-Fi at home, 2.4 GHz.</Text>
+              </View>
               <NetworkList
                 styles={styles}
                 Palette={Palette}
@@ -233,14 +243,29 @@ function PodWifiScreen() {
               />
               {!wifiSetup.scanning && (
                 <TouchableOpacity onPress={rescanWifi} style={styles.quiet} accessibilityRole="button">
+                  <FontAwesome5 name="redo-alt" size={12} color={Palette.hue} />
                   <Text style={styles.quietText}>Search again</Text>
                 </TouchableOpacity>
               )}
-              <Text style={styles.small}>2.4 GHz only. If the router has a 5G network, pick the other one.</Text>
+              <Text style={styles.small}>
+                If the router has a 5G network, pick the other one.
+              </Text>
             </>
           ) : (
             <>
-              {!!notice && <Text style={styles.notice}>{notice}</Text>}
+              <View style={styles.head}>
+                <PodInGlow color={Palette.hue} scale={0.5} />
+                <Text style={styles.headWord}>
+                  {choice.other ? 'OTHER NETWORK' : 'ENTER PASSWORD'}
+                </Text>
+              </View>
+
+              {!!notice && (
+                <View style={styles.notice}>
+                  <FontAwesome5 name="exclamation-circle" size={14} color={Palette.warning} />
+                  <Text style={styles.noticeText}>{notice}</Text>
+                </View>
+              )}
 
               {choice.other ? (
                 <Field styles={styles} label="Network name">
@@ -255,9 +280,19 @@ function PodWifiScreen() {
                   />
                 </Field>
               ) : (
-                <Field styles={styles} label="Network">
+                <TouchableOpacity
+                  style={styles.chosenCard}
+                  onPress={() => setChoice(null)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Network ${choice.ssid}. Change`}
+                >
+                  <View style={styles.rowIcon}>
+                    <FontAwesome5 name="wifi" size={13} color={Palette.hue} />
+                  </View>
                   <Text style={styles.chosen} numberOfLines={1}>{choice.ssid}</Text>
-                </Field>
+                  <Text style={styles.change}>Change</Text>
+                </TouchableOpacity>
               )}
 
               {needsPassword && (
@@ -285,7 +320,7 @@ function PodWifiScreen() {
                 </Field>
               )}
 
-              <Field styles={styles} label="Code on the pod">
+              <Field styles={styles} label="Code on the pod's screen">
                 <TextInput
                   style={[styles.input, styles.codeInput]}
                   value={code}
@@ -331,31 +366,39 @@ function NetworkList({
   onOther: () => void;
 }) {
   return (
-    <View style={styles.list}>
+    <View style={styles.panel}>
       {networks.map(n => (
         <TouchableOpacity
           key={n.ssid}
-          style={styles.row}
+          style={[styles.row, styles.rowDivider]}
           onPress={() => onPick(n)}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel={`${n.ssid}${n.open ? ', open' : ''}`}
         >
           {/* Svag signal tonas ner: lådan når den kanske inte stadigt. */}
-          <FontAwesome5 name="wifi" size={14} color={n.rssi > -75 ? Palette.hue : Palette.textTertiary} />
+          <View style={[styles.rowIcon, n.rssi <= -75 && styles.rowIconWeak]}>
+            <FontAwesome5 name="wifi" size={13} color={n.rssi > -75 ? Palette.hue : Palette.textTertiary} />
+          </View>
           <Text style={styles.rowText} numberOfLines={1}>{n.ssid}</Text>
-          {!n.open && <FontAwesome5 name="lock" size={12} color={Palette.textTertiary} />}
+          {!n.open && <FontAwesome5 name="lock" size={11} color={Palette.textTertiary} />}
+          <FontAwesome5 name="chevron-right" size={11} color={Palette.textTertiary} />
         </TouchableOpacity>
       ))}
       {scanning && (
-        <View style={styles.row}>
-          <ActivityIndicator size="small" color={Palette.hue} />
+        <View style={[styles.row, styles.rowDivider]}>
+          <View style={styles.rowIcon}>
+            <ActivityIndicator size="small" color={Palette.hue} />
+          </View>
           <Text style={[styles.rowText, { color: Palette.textSecondary }]}>Searching…</Text>
         </View>
       )}
       <TouchableOpacity style={styles.row} onPress={onOther} activeOpacity={0.7} accessibilityRole="button">
-        <FontAwesome5 name="pen" size={12} color={Palette.textTertiary} />
+        <View style={[styles.rowIcon, styles.rowIconWeak]}>
+          <FontAwesome5 name="pen" size={11} color={Palette.textSecondary} />
+        </View>
         <Text style={[styles.rowText, { color: Palette.textSecondary }]}>Other network</Text>
+        <FontAwesome5 name="chevron-right" size={11} color={Palette.textTertiary} />
       </TouchableOpacity>
     </View>
   );
@@ -381,32 +424,68 @@ function Field({
 const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   gutter: { paddingHorizontal: Spacing.xl },
-  backBtn: { alignSelf: 'flex-start', paddingVertical: 12, paddingRight: 12, marginBottom: 4 },
-  title: {
-    fontSize: 30, lineHeight: 34, fontWeight: '900', letterSpacing: -0.4,
-    color: Palette.textPrimary,
+  // Samma topprad, hero och panel som statussidan (app/pod-network.tsx):
+  // de två sidorna är samma ställe, ett steg in.
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backBtn: { width: 44, height: 44, justifyContent: 'center' },
+  kicker: { ...Palette.eyebrow, textAlign: 'center' },
+
+  hero: { alignItems: 'center', marginTop: 12 },
+  word: {
+    fontSize: 32, lineHeight: 36, fontWeight: '900', letterSpacing: -0.4,
+    textAlign: 'center', marginTop: 4,
   },
-  answer: { flexDirection: 'row', alignItems: 'center', gap: Spacing.lg, marginTop: 36 },
-  answerText: { flex: 1 },
-  word: { fontSize: 28, lineHeight: 32, fontWeight: '900', color: Palette.hue },
   line: {
-    fontSize: 16, lineHeight: 24, color: Palette.textSecondary, marginTop: Spacing.md,
+    fontSize: 16, lineHeight: 23, color: Palette.textSecondary,
+    textAlign: 'center', marginTop: Spacing.sm, maxWidth: 300,
   },
+  spinner: { marginTop: Spacing.xl },
+
+  head: { alignItems: 'center', marginTop: 4 },
+  headWord: {
+    fontSize: 22, lineHeight: 26, fontWeight: '900', letterSpacing: -0.2,
+    textAlign: 'center', color: Palette.textPrimary,
+  },
+
   notice: {
-    fontSize: 15, lineHeight: 22, fontWeight: '600', color: Palette.warning, marginTop: 28,
+    flexDirection: 'row', alignItems: 'center', gap: Spacing.sm,
+    marginTop: Spacing.xl, paddingVertical: 12, paddingHorizontal: Spacing.lg,
+    borderRadius: Radius.lg, backgroundColor: Palette.ink06,
   },
-  small: { fontSize: 13, lineHeight: 19, color: Palette.textTertiary, marginTop: Spacing.xl },
-  list: { marginTop: Spacing.xl },
-  row: {
-    flexDirection: 'row', alignItems: 'center', gap: Spacing.md,
-    paddingVertical: 14, borderTopWidth: 1, borderTopColor: Palette.ink08,
+  noticeText: { flex: 1, fontSize: 15, lineHeight: 21, fontWeight: '600', color: Palette.warning },
+  small: {
+    fontSize: 13, lineHeight: 19, color: Palette.textTertiary,
+    textAlign: 'center', marginTop: Spacing.md,
   },
+
+  panel: {
+    marginTop: 28, backgroundColor: Palette.surface, borderRadius: Radius.xl,
+    borderWidth: 1, borderColor: Palette.ink08, paddingHorizontal: Spacing.lg,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, paddingVertical: 14 },
+  rowDivider: { borderBottomWidth: 1, borderBottomColor: Palette.ink08 },
+  rowIcon: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: Palette.hueTint,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  rowIconWeak: { backgroundColor: Palette.ink06 },
   rowText: { flex: 1, fontSize: 16, color: Palette.textPrimary },
-  quiet: { alignSelf: 'flex-start', paddingVertical: 12, marginTop: Spacing.sm },
+  quiet: {
+    flexDirection: 'row', alignItems: 'center', gap: Spacing.sm,
+    alignSelf: 'center', paddingVertical: 12, marginTop: Spacing.md,
+  },
   quietText: { fontSize: 15, fontWeight: '600', color: Palette.hue },
+
+  chosenCard: {
+    flexDirection: 'row', alignItems: 'center', gap: Spacing.md,
+    marginTop: 28, paddingVertical: 12, paddingHorizontal: Spacing.lg,
+    backgroundColor: Palette.surface, borderRadius: Radius.xl,
+    borderWidth: 1, borderColor: Palette.ink08,
+  },
+  chosen: { flex: 1, fontSize: 16, fontWeight: '600', color: Palette.textPrimary },
+  change: { fontSize: 14, fontWeight: '600', color: Palette.hue },
   field: { marginTop: Spacing.xl },
   label: { ...Palette.eyebrow, marginBottom: Spacing.sm },
-  chosen: { fontSize: 18, fontWeight: '600', color: Palette.textPrimary },
   inputRow: {
     flexDirection: 'row', alignItems: 'center',
     backgroundColor: Palette.surface, borderRadius: Radius.md,
@@ -424,8 +503,9 @@ const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   showText: { fontSize: 12, fontWeight: '900', letterSpacing: 1, color: Palette.hue },
   btn: {
     marginTop: 36, backgroundColor: Palette.accent, borderRadius: Radius.pill,
-    paddingVertical: 14, alignItems: 'center',
+    paddingVertical: 15, alignItems: 'center',
   },
+  btnFull: { alignSelf: 'stretch', marginTop: 32 },
   btnOff: { opacity: 0.4 },
   btnText: { fontSize: 15, fontWeight: '600', color: Palette.onAccent },
 });

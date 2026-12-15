@@ -3,8 +3,8 @@ import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { AppState, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { PodBoxIcon } from '../components/pod-box-icon';
+import { PodInGlow } from '../components/pod-glow';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useBLEControl } from '../context/BLEContext';
@@ -119,7 +119,7 @@ function PodNetworkScreen() {
     btoff:    { word: 'BLUETOOTH OFF', line: 'Turn on Bluetooth to reach your pod.' },
     btdenied: { word: 'NO ACCESS',     line: 'Allow Bluetooth for Pause in Settings.' },
     btnone:   { word: 'NO BLUETOOTH',  line: "This phone can't reach the pod." },
-    looking:  { word: 'LOOKING',       line: 'Open the lid to wake your pod.' },
+    looking:  { word: 'SEARCHING',     line: 'Open the lid to wake your pod.' },
     away:     { word: 'NOT NEARBY',    line: 'Open the lid and stay close.' },
     reading:  { word: 'POD FOUND',     line: 'Reading the pod…' },
     old:      { word: 'POD FOUND',     line: "Older pod software. Wi-Fi status isn't shown." },
@@ -147,7 +147,7 @@ function PodNetworkScreen() {
   const pod: { value: string; tone: Tone } =
     isConnected ? { value: serverBoxId ? `Connected · ${serverBoxId}` : 'Connected', tone: 'ok' }
     : btBlocked ? { value: '—', tone: 'unknown' }
-    : isScanning ? { value: 'Looking…', tone: 'unknown' }
+    : isScanning ? { value: 'Searching…', tone: 'unknown' }
     : { value: 'Not nearby', tone: 'warn' };
 
   const wifi: { value: string; tone: Tone } =
@@ -163,7 +163,7 @@ function PodNetworkScreen() {
   let action: { label: string; onPress: () => void; quiet?: boolean; busy?: boolean } | null = null;
   if (state === 'btdenied') action = { label: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) };
   else if (state === 'away') action = { label: 'Connect', onPress: connectToPausePod };
-  else if (state === 'looking') action = { label: 'Looking…', onPress: () => {}, busy: true };
+  else if (state === 'looking') action = { label: 'Searching…', onPress: () => {}, busy: true };
   else if (state === 'nowifi' || state === 'offline' || state === 'old') {
     action = { label: 'Set up Wi-Fi', onPress: () => router.push('/pod-wifi' as never) };
   } else if (state === 'good') {
@@ -192,10 +192,7 @@ function PodNetworkScreen() {
 
         {/* Svaret: lådan i sitt sken, ordet och vad man gör härnäst. */}
         <View style={styles.hero}>
-          <View style={styles.glowWrap}>
-            <Glow color={heroColor} />
-            <PodBoxIcon width={150} />
-          </View>
+          <PodInGlow color={heroColor} />
           <Text style={[styles.word, { color: heroColor }]}>{COPY.word}</Text>
           <Text style={styles.line}>{COPY.line}</Text>
         </View>
@@ -203,8 +200,10 @@ function PodNetworkScreen() {
         {/* Kedjan. Det första som inte fungerar är det man åtgärdar. */}
         <View style={styles.panel}>
           <StatusRow styles={styles} Palette={Palette} icon="bluetooth-b" brand label="Bluetooth" {...bt} />
-          <StatusRow styles={styles} Palette={Palette} icon="box" label="Pod" {...pod} />
-          <StatusRow styles={styles} Palette={Palette} icon="wifi" label="Wi-Fi" {...wifi} last={batteryPercent === null && queued === 0} />
+          <StatusRow styles={styles} Palette={Palette} icon="box" pod label="Pod" {...pod} />
+          <StatusRow styles={styles} Palette={Palette} icon="wifi" label="Wi-Fi" {...wifi}
+            onPress={() => router.push('/pod-wifi' as never)}
+            last={batteryPercent === null && queued === 0} />
           {batteryPercent !== null && (
             <StatusRow
               styles={styles} Palette={Palette} icon="battery-three-quarters" label="Battery"
@@ -238,51 +237,45 @@ function PodNetworkScreen() {
   );
 }
 
-/** Ett mjukt sken bakom lådan. Svg-toning: en platt cirkel läser som en skiva. */
-function Glow({ color }: { color: string }) {
-  return (
-    <Svg width={260} height={190} style={StyleSheet.absoluteFill as any} pointerEvents="none">
-      <Defs>
-        <RadialGradient id="podGlow" cx="50%" cy="55%" rx="50%" ry="50%">
-          <Stop offset="0" stopColor={color} stopOpacity={0.34} />
-          <Stop offset="0.55" stopColor={color} stopOpacity={0.1} />
-          <Stop offset="1" stopColor={color} stopOpacity={0} />
-        </RadialGradient>
-      </Defs>
-      <Rect x={0} y={0} width={260} height={190} fill="url(#podGlow)" />
-    </Svg>
-  );
-}
-
 function StatusRow({
   styles,
   Palette,
   icon,
   brand,
+  pod,
   label,
   value,
   tone,
   last,
+  onPress,
 }: {
   styles: ReturnType<typeof makeStyles>;
   Palette: AppPalette;
   icon: string;
   /** Bluetooth-märket finns bara bland Font Awesomes varumärkesikoner. */
   brand?: boolean;
+  /** Lådan själv i miniatyr i stället för en ikon — samma låda som heron ovanför. */
+  pod?: boolean;
   label: string;
   value: string;
   tone: Tone;
   last?: boolean;
+  /** Raden leder vidare (Wi-Fi → inställningen) och får en pil. */
+  onPress?: () => void;
 }) {
-  const dot = tone === 'ok' ? Palette.hue : tone === 'warn' ? Palette.warning : Palette.ink20;
+  const dot = tone === 'ok' ? Palette.success : tone === 'warn' ? Palette.warning : Palette.ink20;
+  const Row = onPress ? TouchableOpacity : View;
   return (
-    <View
+    <Row
       style={[styles.row, !last && styles.rowDivider]}
       accessible
       accessibilityLabel={`${label}: ${value}`}
+      {...(onPress ? { onPress, activeOpacity: 0.7, accessibilityRole: 'button' as const } : {})}
     >
       <View style={styles.rowIcon}>
-        <FontAwesome5 name={icon} size={14} color={Palette.hue} brand={brand} />
+        {pod
+          ? <PodBoxIcon width={24} />
+          : <FontAwesome5 name={icon} size={14} color={Palette.hue} brand={brand} />}
       </View>
       <Text style={styles.rowLabel}>{label}</Text>
       <Text
@@ -292,7 +285,8 @@ function StatusRow({
         {value}
       </Text>
       <View style={[styles.dot, { backgroundColor: dot }]} />
-    </View>
+      {onPress && <FontAwesome5 name="chevron-right" size={11} color={Palette.textTertiary} />}
+    </Row>
   );
 }
 
@@ -304,7 +298,6 @@ const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   kicker: { ...Palette.eyebrow, textAlign: 'center' },
 
   hero: { alignItems: 'center', marginTop: 12 },
-  glowWrap: { width: 260, height: 190, alignItems: 'center', justifyContent: 'center' },
   word: {
     fontSize: 32, lineHeight: 36, fontWeight: '900', letterSpacing: -0.4,
     textAlign: 'center', marginTop: 4,

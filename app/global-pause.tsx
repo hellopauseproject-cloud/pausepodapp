@@ -28,6 +28,7 @@ import {
 } from '../lib/globalPause';
 import { GLOBAL_PAUSE_NAME, notificationsBlocked, scheduleGlobalPauseReminder } from '../lib/notifications';
 import { HOLD_TO_START_MS, startPhonePause } from '../lib/pauseFlow';
+import { fetchMyTags } from '../lib/tagPairing';
 import { Category, DEFAULT_CATEGORIES, getSelectedCategories } from './pauseLogger';
 
 /**
@@ -255,6 +256,16 @@ function GlobalPauseScreen() {
     return () => sub.remove();
   }, [signedUpFor]);
 
+  // Den som har en registrerad tagg får veta att lådan räcker: en lådpaus
+  // som startar inom dörren räknas in av triggern i global_pause.sql när den
+  // sparas, utan att appen öppnas. Bara för taggägare — för alla andra vore
+  // raden reklam för en låda de inte har.
+  const [hasPod, setHasPod] = useState(false);
+  useEffect(() => {
+    if (!signedUpFor) return;
+    fetchMyTags().then(tags => setHasPod(!!tags && tags.length > 0)).catch(() => {});
+  }, [signedUpFor]);
+
   const secondsOf = (p: GlobalPausePerson) => {
     if (!p.running || !pause) return p.seconds;
     const until = Math.min(now, new Date(pause.ends_at).getTime());
@@ -465,6 +476,9 @@ function GlobalPauseScreen() {
             ) : (
               <>
                 <Text style={s.inLine}>You&apos;re in</Text>
+                {hasPod && (
+                  <Text style={s.quiet}>Or put your phone in your Pod when it starts.</Text>
+                )}
                 {notifsOff && (
                   <TouchableOpacity
                     onPress={() => Linking.openSettings().catch(() => {})}

@@ -331,6 +331,8 @@ En gång om dagen pausar alla samtidigt. Schema och regler i
   själv laddar upp (`box-session`, se *NFC-pausens väg till databasen*).
   Anmäld + telefonen i lådan inom dörren räcker; ingenting görs i appen.
   Live kräver att lådan skickar start och frysning över WiFi.
+  Den som har en registrerad tagg får raden *Or put your phone in your Pod
+  when it starts.* under *You're in* (`fetchMyTags`); ingen annan ser den.
 - **Alla i rummet syns med användarnamn**, på begäran: *Someone* var opersonligt, och att anmäla sig är att kliva in i rummet. `global_pause_joins` har inga grants och `get_global_pause` lämnar aldrig ut ett `user_id`. Vänner och kretskamrater står först, i rummens kulörer. En egen intention är fritext och visas som *is pausing* för alla andra.
 - **Inga bottar, och siffrorna är alltid de riktiga.**
 - **Överst i rummet står all tid alla pausat**, i alla lägen: *403 h 48 m paused together* (november 2026, på begäran). Varje paus i appen och i lådan, inte nätterna och inte testkontona, alltid i timmar och minuter. Talet kommer ur `get_total_paused_seconds()` i global_pause.sql, som bara lämnar ut summan, och hämtas en gång i minuten i stället för var femte sekund. Raden har fast höjd, så att klotet inte hoppar när talet landar.
@@ -1807,6 +1809,7 @@ fortfarande utan grönt.
 grönt en *kategori* — skog och blad — och betyder inte att något gått vägen,
 samma sorts undantag som Kretsens stege.
 **Ett sjunde undantag, på begäran:** *Done* och dess gloria när Global Pause är slut ([app/global-pause.tsx](app/global-pause.tsx)), i `Palette.success`. Det är en bekräftelse, samma sort som det fjärde och femte.
+**Ett åttonde undantag, på begäran:** prickarna i kedjan på *Pod and Wi-Fi* ([app/pod-network.tsx](app/pod-network.tsx)) är `Palette.success` när länken fungerar (*On*, *Connected*, nätnamnet, batteriet). Det är en statuslampa och en bekräftelse, samma sort som det fjärde.
 Ett nytt grönt någon annanstans ska förklaras på samma sätt eller inte finnas.
 Arial Black-liknande versaler (`fontWeight: '900'` + versaler) för
 displaytext, vanlig vikt för brödtext. **Displaytypsnittet är Archivo Black** ([lib/displayFont.ts](lib/displayFont.ts)), den fria motsvarigheten till webbens Arial Black, och sätts av textomslaget i [lib/fontScaleCap.ts](lib/fontScaleCap.ts) på varje `Text` med `fontWeight: '900'` och ingen egen `fontFamily`. Sätt alltså `'900'` som förut och ingen familj för hand; `DISPLAY_FONT = false` ger tillbaka systemets snitt. Instruktioner på tre till fyra ord,
@@ -1888,11 +1891,11 @@ ytan är byggd av. Kretsens tomvy använder fortfarande `layer-group`.
 **`circle` blev inte `group`.** Frågan ställdes och svaret var nej: *group* är
 ett vagare ord, inte ett tydligare, och saknar det *circle* har — en form, som
 hela ytan är byggd av (heroringen, dagsringen, nivåmärkets skivor,
-progressringen). Två rader säger ändå fortfarande *group* — `Open group
-members` i [app/(tabs)/circle.tsx](app/(tabs)/circle.tsx) och `Create a small
-group with friends…` i dess tomvy. Att samma sak har två namn är samma sorts
-otydlighet som den rapporterade, bara inne i en flik, och de bör säga
-*circle*.
+progressringen). De två rader i kretsfliken som sa *group* (`Open group
+members`, `Create a small group with friends…`) finns inte längre. Kvar är
+introduktionens *A small group of 2–10 friends.*
+([step-social.tsx](components/intro/step-social.tsx)), där ordet förklarar
+vad en *circle* är och inte är ett andra namn på den.
 
 ### Insikten är borttagen
 
