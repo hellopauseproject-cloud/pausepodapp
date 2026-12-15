@@ -1,7 +1,7 @@
 import { FontAwesome5 } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -10,11 +10,13 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PauseButtonFace } from '../components/pause-button-face';
 import { PauseTagBadge } from '../components/pause-tag-badge';
+import { PodBoxStage, type PodStageState } from '../components/pod-box-stage';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useAuth } from '../contexts/AuthContext';
@@ -71,6 +73,11 @@ function PairScreen() {
   const Palette = usePalette();
   const styles = useMemo(() => makeStyles(Palette), [Palette]);
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  // Scenen tar det som blir över av höjden: sidan rullar inte, och rubriken,
+  // stegen, fältet och knappen behöver ~470 punkter. Scenen är 0,83 så hög
+  // som bred (VIEW_H / VIEW_W i lib/podBoxArt.ts).
+  const stageWidth = Math.max(180, Math.min(windowWidth - Spacing.xl * 2, 300, (windowHeight - 470) / 0.83));
   const { user, loading } = useAuth();
   const params = useLocalSearchParams<{ code?: string }>();
   const linkCode = normalizePairCode(typeof params.code === 'string' ? params.code : '');
@@ -172,7 +179,21 @@ function PairScreen() {
         {step.kind === 'enter' && (
           <View style={styles.block}>
             <Text style={styles.title}>Register your tag.</Text>
-            <Text style={styles.subtitle}>Enter the code on the box screen.</Text>
+            {/* Lådan visar vägen fram till koden — samma scen som *How it
+                works* på lådsidan: dekalen på, telefonen vänd och ner i
+                lådan, och koden på lådans skärm. Sedan stegen i ord. Fältet
+                tar inte fokus själv: tangentbordet hade dolt scenen. */}
+            <View style={styles.stageWrap}>
+              <PairStage width={stageWidth} name={name ?? 'you'} />
+            </View>
+            <View style={styles.steps}>
+              {PAIR_STEPS.map((text, i) => (
+                <View key={i} style={styles.stepRow}>
+                  <Text style={styles.stepN}>{i + 1}</Text>
+                  <Text style={styles.stepText}>{text}</Text>
+                </View>
+              ))}
+            </View>
             <TextInput
               style={styles.codeInput}
               value={code}
@@ -181,11 +202,10 @@ function PairScreen() {
               placeholderTextColor={Palette.textTertiary}
               autoCapitalize="characters"
               autoCorrect={false}
-              autoFocus
               maxLength={10}
               returnKeyType="go"
               onSubmitEditing={() => check(code)}
-              accessibilityLabel="Code from the box"
+              accessibilityLabel="Code from the Pod's screen"
             />
             <PrimaryButton
               label="NEXT"
@@ -276,6 +296,47 @@ function PairScreen() {
   );
 }
 
+/** Stegen fram till koden, i den ordning scenen visar dem. */
+const PAIR_STEPS = [
+  'Stick the tag on the back of your phone, near the bottom.',
+  'Put the phone in the Pod, tag down.',
+  'Type the code the Pod shows.',
+];
+
+// Scenen i en slinga: lådan öppen, telefonen hålls ovanför med ryggen upp,
+// dekalen klistras på, telefonen vänds och läggs i, lådan läser taggen och
+// visar koden. Samma lägen som *Tag on, phone in* i app/pod.tsx.
+const PAIR_START: PodStageState = { lid: 2, phone: 'away', screen: 'logo', zoom: 'none', side: 'tag', sticker: false, app: 'none' };
+const PAIR_LOOP: { ms: number; set: Partial<PodStageState> }[] = [
+  { ms: 900, set: PAIR_START },
+  { ms: 1300, set: { phone: 'hover' } },
+  { ms: 1600, set: { zoom: 'phone' } },
+  { ms: 2400, set: { sticker: true } },
+  { ms: 1000, set: { zoom: 'none' } },
+  { ms: 1100, set: { side: 'screen' } },
+  { ms: 1300, set: { phone: 'in' } },
+  { ms: 1300, set: { screen: 'checking' } },
+  { ms: 4200, set: { screen: 'pair' } },
+  { ms: 1100, set: { phone: 'away', screen: 'logo' } },
+];
+
+function PairStage({ width, name }: { width: number; name: string }) {
+  const [stage, setStage] = useState<PodStageState>(PAIR_START);
+  const frame = useRef(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const f = PAIR_LOOP[frame.current];
+      setStage(s => ({ ...s, ...f.set }));
+      frame.current = (frame.current + 1) % PAIR_LOOP.length;
+      timer = setTimeout(tick, f.ms);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, []);
+  return <PodBoxStage width={width} state={stage} name={name} />;
+}
+
 function PrimaryButton({
   label,
   onPress,
@@ -362,6 +423,11 @@ const makeStyles = (Palette: AppPalette) =>
       color: Palette.textPrimary,
       marginBottom: 8,
     },
+    stageWrap: { alignItems: 'center', marginTop: -8 },
+    steps: { gap: 10, marginBottom: 8 },
+    stepRow: { flexDirection: 'row', alignItems: 'baseline', gap: 12 },
+    stepN: { fontSize: 14, fontWeight: '900', color: Palette.hue, width: 14 },
+    stepText: { flex: 1, fontSize: 16, lineHeight: 22, color: Palette.textPrimary },
     nameLabel: {
       fontSize: 12,
       fontWeight: '900',
