@@ -20,6 +20,7 @@ import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useAuth } from '../contexts/AuthContext';
 import { RoomProvider, usePalette } from '../contexts/ThemeContext';
 import { track } from '../lib/analytics';
+import { BOX_NAME_MAX, fetchMyBoxes, type MyBox, renameBox } from '../lib/boxes';
 import { supabase } from '../lib/supabase';
 import {
   claimTagPairing,
@@ -117,9 +118,34 @@ function PairScreen() {
       track('pause_tag_paired', { already_yours: res.alreadyYours });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setStep({ kind: 'done', alreadyYours: res.alreadyYours });
+      // Lådan man just parade är den senast rörda. Heter den fortfarande
+      // förvalet frågar kvittot efter ett namn — en gång, sedan ändras det
+      // på *Pod and Wi-Fi*.
+      fetchMyBoxes().then(boxes => {
+        const b = boxes?.[0];
+        if (b && !b.named) setUnnamedBox(b);
+      });
     } else {
       setStep({ kind: 'error', error: res.error });
     }
+  };
+
+  const [unnamedBox, setUnnamedBox] = useState<MyBox | null>(null);
+  const [boxName, setBoxName] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+
+  const finishDone = async () => {
+    const typed = boxName.trim();
+    if (unnamedBox && typed) {
+      setSavingName(true);
+      setNameError(null);
+      const res = await renameBox(unnamedBox.id, typed);
+      setSavingName(false);
+      if (!res.ok) { setNameError(res.message); return; }
+      track('pod_named', { from: 'pair' });
+    }
+    router.replace('/(tabs)' as never);
   };
 
   const leave = () => {
@@ -206,7 +232,25 @@ function PairScreen() {
             <Text style={[styles.subtitle, styles.centered]}>
               Put your phone back in the box. It will say {hi}.
             </Text>
-            <PrimaryButton label="DONE" onPress={() => router.replace('/(tabs)' as never)} styles={styles} />
+            {unnamedBox && (
+              <>
+                <Text style={styles.nameLabel}>NAME YOUR POD</Text>
+                <TextInput
+                  style={styles.nameInput}
+                  value={boxName}
+                  onChangeText={t => setBoxName(t.slice(0, BOX_NAME_MAX))}
+                  placeholder="Kitchen, Bedroom…"
+                  placeholderTextColor={Palette.textTertiary}
+                  autoCapitalize="words"
+                  maxLength={BOX_NAME_MAX}
+                  returnKeyType="done"
+                  onSubmitEditing={finishDone}
+                  accessibilityLabel="Name your Pod"
+                />
+                {!!nameError && <Text style={styles.nameError}>{nameError}</Text>}
+              </>
+            )}
+            <PrimaryButton label="DONE" busy={savingName} onPress={finishDone} styles={styles} />
           </View>
         )}
 
@@ -314,6 +358,29 @@ const makeStyles = (Palette: AppPalette) =>
       textAlign: 'center',
       color: Palette.textPrimary,
       marginBottom: 8,
+    },
+    nameLabel: {
+      fontSize: 12,
+      fontWeight: '900',
+      letterSpacing: 2.4,
+      color: Palette.hue,
+      marginTop: 4,
+    },
+    nameInput: {
+      backgroundColor: Palette.surface,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: Palette.surfaceBorder,
+      paddingVertical: 14,
+      paddingHorizontal: 16,
+      fontSize: 18,
+      color: Palette.textPrimary,
+      marginBottom: 8,
+    },
+    nameError: {
+      fontSize: 14,
+      color: Palette.danger,
+      marginTop: -4,
     },
     primary: {
       minHeight: 56,

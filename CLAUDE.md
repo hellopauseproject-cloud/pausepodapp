@@ -326,11 +326,13 @@ En gång om dagen pausar alla samtidigt. Schema och regler i
   i SQL. *On hold* stämmer så länge appen hinner rapportera; en sovande telefon
   ligger efter tills nästa rapport kommer, av samma skäl som hjärtslag inte går
   (se *Pausa tillsammans*).
-- **Lådpauser räknas när de sparas**, av triggern på `pause_sessions`, alltså
-  inte live — båda sorterna: appens via outboxen och NFC-pausen som lådan
-  själv laddar upp (`box-session`, se *NFC-pausens väg till databasen*).
-  Anmäld + telefonen i lådan inom dörren räcker; ingenting görs i appen.
-  Live kräver att lådan skickar start och frysning över WiFi.
+- **Lådpauser syns live** (december 2026): lådans startnotis ställer den
+  anmälda i rummet med en klocka som går, och triggern på `pause_sessions`
+  räknar klart tiden när pausen sparas (`box-session`, se *NFC-pausens väg
+  till databasen*). Kom startnotisen aldrig fram räknas pausen som förut, när
+  den sparas. Anmäld + telefonen i lådan inom dörren räcker; ingenting görs
+  i appen. ON HOLD syns inte i rummet — lådan säger inte till när locket
+  öppnas, och de högst 30 sekunderna är inte värda en notis till.
   Den som har en registrerad tagg får raden *Or put your phone in your Pod
   when it starts.* under *You're in* (`fetchMyTags`); ingen annan ser den.
 - **Alla i rummet syns med användarnamn**, på begäran: *Someone* var opersonligt, och att anmäla sig är att kliva in i rummet. `global_pause_joins` har inga grants och `get_global_pause` lämnar aldrig ut ett `user_id`. Vänner och kretskamrater står först, i rummens kulörer. En egen intention är fritext och visas som *is pausing* för alla andra.
@@ -594,10 +596,28 @@ attrappen före funktionen. Lägg inte tillbaka interaktionen. Sidan är sista
 steget och sparar (`finish()`); ett upptaget namn visas där med en uppmaning
 att gå tillbaka.
 
-Lådsteget ([step-box.tsx](components/intro/step-box.tsx)), målsteget och
-kvittot ligger kvar som oanvända filer. **När lådorna är ute bör lådsteget
-tillbaka** — se nästa stycke. Det ska då skrivas om helt: det beskriver v7:s
-ritual med tummarna, och lådan startar sin paus själv nu.
+**Lådsteget är tillbaka, omskrivet** ([step-pod.tsx](components/intro/step-pod.tsx),
+december 2026, på begäran), före det sociala steget och bara när lådan är ute
+(`POD_LIVE`). *Got a PausePod?*: lådsidans ritade låda spelar ritualen i en
+slinga och hälsar med namnet från namnsteget, och tre rader — *A tag on your
+phone.* · *Phone in, lid on.* · *The pause saves itself.* *Set it up* öppnar
+lådsidans inställning (`/pod?tab=setup`) ovanpå introduktionen; tillbaka
+därifrån står *Next →*. *Not yet* går vidare. v7:s
+[step-box.tsx](components/intro/step-box.tsx), målsteget och kvittot ligger
+kvar som oanvända filer.
+
+**En växel för lådan: `POD_LIVE`** ([lib/podLaunch.ts](lib/podLaunch.ts)).
+Den styr Settings PausePod-del (`POD_COMING_SOON = !POD_LIVE`), *Register a
+Pause tag* på lådsidan och lådsteget. Står på `true` medan lådan provas —
+**sätt `false` innan en butiksversion, om lådan inte går att köpa.**
+
+**Lådan har ett namn** ([supabase/box_names.sql](supabase/box_names.sql),
+[lib/boxes.ts](lib/boxes.ts), körs före appen). `boxes.name` (förval
+*PausePod*) frågas en gång i parningens kvitto (*NAME YOUR POD*) och ändras
+genom att trycka på Pod-raden på *Pod and Wi-Fi*, där namnet står i stället
+för `BOX001`. Lådan har ingen ägare: alla som registrerat en tagg i den eller
+pausat i den får döpa om den (`rename_box`). En främmande låda i närheten
+visar sitt id och går inte att döpa.
 
 Tidigare revs tre steg, och vart och ett hade redan en bättre hemvist:
 
@@ -900,9 +920,46 @@ paus `record_circle_pause` och `record_daily_goal_reached` med Stockholms
 tidszon. Raden når alltså kretsen, dagsmålet och **Global Pause** (triggern
 `count_box_pause_in_global`) utan att appen är inblandad.
 
-- **Varken `box-session` eller `record_box_session()` ligger i repot** — de
-  är deployade (`box_sessions_nfc.sql` nämns i funktionen men saknas). De
-  borde hämtas in, samma konvention som resten av `supabase/`.
+- **Funktionerna ligger i repot sedan december 2026**:
+  [supabase/box_sessions_nfc.sql](supabase/box_sessions_nfc.sql)
+  (`record_box_session_start()`, `record_box_session()`,
+  `box_session_starts`, överlämningen) och
+  [supabase/functions/box-session](supabase/functions/box-session/index.ts),
+  hämtade ur databasen. Kör filen efter global_pause.sql och före appen, och
+  deploya om `box-tag` (den anropar `note_pod_tag_seen`).
+- **Startnotisen gör lådpausen synlig medan den pågår:** *pausing now* till
+  midnatt i Stockholm (inte 00–05), och den anmälda står i Global
+  Pause-rummet med en klocka som går (`report_global_pause('running')`).
+  ON HOLD rapporteras inte — de högst 30 sekunderna syns inte, och det är
+  valt.
+
+### Lådan tar över en paus i appen
+
+**En paus startad i appen kan lämnas över till lådan** (december 2026, på
+begäran), för pauser tillsammans där man ändå vill använda lådan. Klienten i
+[lib/podHandoff.ts](lib/podHandoff.ts), schemat i box_sessions_nfc.sql.
+
+- *I'm pausing with my Pod* står under Finish i *PUT PHONE FACE DOWN*, bara
+  för den som har en tagg och bara innan telefonens klocka gått. Appens paus
+  sparas då inte, och skärmen följer lådans display: **PUT PHONE IN POD** →
+  **CLOSE THE LID** (taggen läst, `note_pod_tag_seen` från box-tag) →
+  **PAUSING IN YOUR POD** (startnotisen), och sedan Hem. *Pause with the
+  phone instead* går tillbaka.
+- **Appen frågar servern, inte lådan över Bluetooth** — servern vet att det är
+  den egna taggen, och ingen Bluetooth-fråga behövs mitt i pausstarten.
+- **Lådpausen blir en del av pausen tillsammans** (`shared_session_id`,
+  `is_shared`), och servern sköter inbjudans bokföring när den slutar
+  (gästens `finished_at`, värdens `closed_at`; tiden läggs till det appen
+  redan skrivit).
+- **Utan knappen fungerar det också** (`pod_shared_for`): har man gått med i
+  en inbjudan, eller har en öppen dörr som värd, kopplas en lådpaus som
+  startar då till den delade pausen. Öppnas appen efteråt ser pausskärmen att
+  lådan tagit över (*YOUR POD TOOK OVER*) och kastar sin frusna paus — eller
+  sparar den, om klockan hann gå en minut.
+- I lådläget läser pausskärmen inte sensorn (telefonen ligger med skärmen upp
+  i lådan) och skriver ingen checkpoint, och lämnas skärmen stängs inte
+  inbjudan: lådan kan redan ha pausen. Händelserna är `pod_handoff_started`,
+  `pod_handoff_cancelled` och `pause_handed_to_pod`.
 - **Sluttiden är okänd efter en omstart.** Lådan har ingen klocka, så
   `ended_ago_ms` räknas ur `millis()`. Ligger pausen kvar i WiFi-kön över en
   omstart eller djupsömn — eller återställs den ur en checkpoint — skickas
@@ -1062,9 +1119,9 @@ Wi-Fi* på statussidan; tillståndet bor i `wifiSetup` i
   frånkopplingshändelse (`classifyJoinFailure()`), och appen, lådans skärm
   och inställningssidan säger *Wrong password* respektive *Network not
   found*. Sidan frågar lådan med `/status` medan den ansluter.
-- **`POD_COMING_SOON` är `false` i branchen `wifi-via-app`** (app/onboarding.tsx),
-  så att *Pod and Wi-Fi* går att nå medan WiFi-inställningen provas. Sätt
-  tillbaka `true` innan en version når testare, om lådan inte säljs än.
+- **`POD_LIVE` är `true`** ([lib/podLaunch.ts](lib/podLaunch.ts)), så att
+  *Pod and Wi-Fi* går att nå medan WiFi-inställningen provas. Sätt `false`
+  innan en butiksversion, om lådan inte säljs än.
 - **Text går genom UTF-8** (`textToBase64`/`base64ToText`). `atob` rakt av
   gjorde nätnamn med å, ä, ö fel, också i `net:`.
 - Lådan sätter sin MTU till 185 (`BLEDevice::setMTU`); utan den kapades

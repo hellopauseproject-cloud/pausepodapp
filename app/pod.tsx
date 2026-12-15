@@ -1,6 +1,6 @@
 import { FontAwesome5 } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,12 +10,12 @@ import { SegmentedPill } from '../components/segmented-pill';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useAuth } from '../contexts/AuthContext';
 import { RoomProvider, usePalette } from '../contexts/ThemeContext';
+import { POD_LIVE } from '../lib/podLaunch';
 import { supabase } from '../lib/supabase';
 
-/** Lådan går inte att köpa än, så *Register a Pause tag* står grå och
- *  otryckbar. `true` öppnar den igen. Samma läge som `POD_COMING_SOON` i
- *  Settings (app/onboarding.tsx). */
-const TAG_REGISTRATION_OPEN = false;
+/** Så länge lådan inte går att köpa står *Register a Pause tag* grå och
+ *  otryckbar. Den gemensamma växeln i lib/podLaunch.ts. */
+const TAG_REGISTRATION_OPEN = POD_LIVE;
 
 /**
  * Hör till **pause-rummet**, se ROOMS i constants/appTheme.ts.
@@ -252,7 +252,9 @@ function PodScreen() {
   const styles = useMemo(() => makeStyles(Palette), [Palette]);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const [tab, setTab] = useState<Tab>('use');
+  // `?tab=setup` öppnar inställningen direkt (introduktionens lådsteg).
+  const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
+  const [tab, setTab] = useState<Tab>(tabParam === 'setup' ? 'setup' : 'use');
   const { stage, active, jump } = usePodPlayer(tab);
   const { user } = useAuth();
   const [name, setName] = useState(FALLBACK_NAME);

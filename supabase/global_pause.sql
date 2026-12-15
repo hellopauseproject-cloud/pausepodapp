@@ -224,9 +224,11 @@ $$;
 
 -- ── Lådpauser ───────────────────────────────────────────────────────────────
 --
--- En lådpaus rapporterar ingenting medan den pågår: raden skrivs när den är
--- slut (lib/sessionOutbox.ts, record_box_session). Då räknas den in, med den
--- tid den låg inom den globala pausen. `exception when others`: en paus får
+-- Lådans startnotis (record_box_session_start i box_sessions_nfc.sql) startar
+-- raden live, som appens `running`. När pausen sparas räknas den klart här:
+-- antingen raden som startnotisen öppnade (running_since = pausens start),
+-- eller — kom startnotisen aldrig fram — en anmälan som inte startats, med den
+-- tid pausen låg inom den globala pausen. `exception when others`: en paus får
 -- aldrig falla på det här.
 create or replace function count_box_pause_in_global()
 returns trigger
@@ -235,6 +237,15 @@ security definer
 set search_path = public
 as $$
 begin
+  update global_pause_joins g
+     set counted_seconds = global_pause_seconds(g, new.ended_at),
+         running_since = null,
+         finished_at = new.ended_at
+   where g.user_id = new.user_id
+     and g.running_since is not null
+     and g.finished_at is null
+     and g.running_since between new.started_at - interval '1 minute' and new.ended_at;
+
   update global_pause_joins g
      set started_at = new.started_at,
          finished_at = new.ended_at,
@@ -259,6 +270,8 @@ create trigger pause_sessions_count_box_in_global
   for each row
   when (new.with_pod is true and new.kind = 'pause' and new.ended_at is not null)
   execute function count_box_pause_in_global();
+-- Kör om box_sessions_nfc.sql efter den här filen: startnotisen där är det
+-- som gör lådpausen synlig i rummet medan den pågår.
 
 
 -- ── Rummet ──────────────────────────────────────────────────────────────────

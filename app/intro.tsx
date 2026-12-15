@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Dimensions, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StepIntentions } from '../components/intro/step-intentions';
+import { StepPod } from '../components/intro/step-pod';
 import { StepProfile } from '../components/intro/step-profile';
 import { StepSocial } from '../components/intro/step-social';
 import { StepWelcome } from '../components/intro/step-welcome';
@@ -14,6 +15,7 @@ import { roomShell, ScreenBackground } from '../components/screen-background';
 import { RoomProvider, usePalette } from '../contexts/ThemeContext';
 import { track } from '../lib/analytics';
 import { clearIntroDeferred, deferIntro } from '../lib/introPrefs';
+import { POD_LIVE } from '../lib/podLaunch';
 import { supabase } from '../lib/supabase';
 import { isUsernameTakenError, USERNAME_TAKEN_MESSAGE } from '../lib/username';
 import { getProfile, saveProfile } from './userProfile';
@@ -25,15 +27,19 @@ const { width } = Dimensions.get('window');
  * och kan inte läsas härifrån, men `goTo` behöver en övre gräns innan den
  * finns — ett hopp utanför listan hade tömt scenen utan felmeddelande.
  */
-const TOTAL_STEPS = 4;
-
 /**
  * Stegens namn i händelseloggen, i samma ordning som `steps`-arrayen längre
  * ner. Ett index hade varit ett tal som betyder olika saker i olika
  * versioner — `analytics.intro_funnel` grupperar på den här strängen, och
  * flyttar man ett steg ska raden följa med sitt namn och inte sitt nummer.
+ *
+ * Lådsteget finns bara när lådan är ute (`POD_LIVE`), före det sociala
+ * steget — det sista, som sparar.
  */
-const STEP_NAMES = ['welcome', 'profile', 'intentions', 'social'] as const;
+const STEP_NAMES = POD_LIVE
+  ? (['welcome', 'profile', 'intentions', 'pod', 'social'] as const)
+  : (['welcome', 'profile', 'intentions', 'social'] as const);
+const TOTAL_STEPS = STEP_NAMES.length;
 
 /**
  * Introduktionen — skalet runt stegen.
@@ -69,10 +75,9 @@ const STEP_NAMES = ['welcome', 'profile', 'intentions', 'social'] as const;
  *   en enda vän att fråga. Fliken Friends har en synlig plusknapp för samma
  *   sak, och den dyker upp när det finns någon att skicka till.
  *
- * Lådsteget (step-box.tsx) ligger kvar som fil men används inte. När lådan
- * går att välja (`POD_COMING_SOON` = false) bör det tillbaka: den som inte
- * vet att lådan finns hittar aldrig dit, och (i v7) tummarnas grind står ingen
- * annanstans innan telefonen ligger i en stängd låda.
+ * Lådsteget är tillbaka, omskrivet för v8 (step-pod.tsx), när lådan är ute
+ * (`POD_LIVE` i lib/podLaunch.ts): den som inte vet att lådan finns hittar
+ * aldrig dit. v7:s step-box.tsx ligger kvar som fil men används inte.
  */
 // Introduktionen står i Pause-rummet, det blå: det är appens första intryck,
 // och det ska vara samma rum som PAUSE-knappen man möter efteråt. Den stod
@@ -307,6 +312,7 @@ function IntroScreen() {
       onBack={back}
     />,
     <StepIntentions key="intentions" onNext={next} onBack={back} />,
+    ...(POD_LIVE ? [<StepPod key="pod" name={name} onNext={next} onBack={back} />] : []),
     <StepSocial key="social" saving={saving} error={error} onFinish={finish} onBack={back} />,
   ];
 

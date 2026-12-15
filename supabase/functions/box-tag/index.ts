@@ -84,7 +84,17 @@ Deno.serve(async (req) => {
     console.error("box-tag: kunde inte slå upp taggen", ownerError);
     return json({ error: "db_error" }, 500);
   }
-  if (username) return json({ status: "known", username });
+  if (username) {
+    // Väntar appen på att telefonen ska hamna i lådan (*I'm pausing with my
+    // Pod*), får den nu säga CLOSE THE LID. Bästa försök: lådans hej får
+    // aldrig vänta på eller falla på det här.
+    const { error: seenError } = await admin.rpc("note_pod_tag_seen", {
+      p_box_id: boxId,
+      p_tag_uid: tagUid,
+    });
+    if (seenError) console.warn("box-tag: note_pod_tag_seen", seenError);
+    return json({ status: "known", username });
+  }
 
   // ---- Okänd: återanvänd en giltig kod, annars skapa en ny ----
   const now = new Date();

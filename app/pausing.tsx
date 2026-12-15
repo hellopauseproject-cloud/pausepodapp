@@ -2,11 +2,11 @@ import { FontAwesome } from '@expo/vector-icons';
 // `AudioPlayer` är bara en typ här — expo-audio re-exporterar den med
 // `export type *`, så en vanlig värdeimport av den skulle inte hålla.
 import { useAudioPlayer, type AudioPlayer } from 'expo-audio';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { DeviceMotion } from 'expo-sensors';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, AppState, BackHandler, StyleSheet, Text, View } from 'react-native';
+import { Alert, Animated, AppState, BackHandler, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { HoldToStartButton } from '../components/hold-to-start-button';
 import { roomShell, ScreenBackground } from '../components/screen-background';
 import { alpha, AppPalette } from '../constants/appTheme';
@@ -22,6 +22,8 @@ import {
   closePauseInvites, finishPauseInvite, newSharedId, sendPauseInvites, takePauseInviteSelection,
 } from '../lib/pauseInvites';
 import { setPausingFlag, setPausingState } from '../lib/pausingFlag';
+import { cancelPodHandoff, fetchPodHandoff, startPodHandoff } from '../lib/podHandoff';
+import { fetchMyTags } from '../lib/tagPairing';
 import { PauseType } from '../lib/sessionMachine';
 import { saveSleepSession, SLEEP_AUTO_END_MS, SLEEP_MAX_SECONDS } from '../lib/sleep';
 import { supabase } from '../lib/supabase';
@@ -204,6 +206,24 @@ function PausingScreen() {
   // grenarna är borta i stället för att stå kvar som alltid-sanna.
   const endedHandledRef = useRef(false);
   const autoEndFiredRef = useRef(false);
+
+  // ── Lådan tar över (lib/podHandoff.ts, supabase/box_sessions_nfc.sql) ──
+  // *I'm pausing with my Pod* lämnar över till lådan innan klockan gått:
+  // appens paus sparas inte, och skärmen följer lådans display tills locket
+  // stängts. Och utan knappen: öppnas appen efter att lådan startat en paus
+  // (en gäst som släckte telefonen efter *Join* och lade den i lådan) ser
+  // skärmen det och kliver åt sidan. Varje paus går bara en väg.
+  //
+  // `podMode` null = telefonens paus. Sensorn och checkpointen tittar på
+  // `podModeRef`, för en telefon i lådan ligger med skärmen upp och ska inte
+  // kunna starta appens klocka om den råkar vändas.
+  type PodMode = 'place' | 'close' | 'started' | 'saved';
+  const [podMode, setPodModeState] = useState<PodMode | null>(null);
+  const podModeRef = useRef<PodMode | null>(null);
+  const setPodMode = (m: PodMode | null) => { podModeRef.current = m; setPodModeState(m); };
+  const [hasPod, setHasPod] = useState(false);
+  const mountedAtRef = useRef(Date.now());
+  const podTookOverRef = useRef(false);
 
   // ── En natt (lib/sleep.ts) ──
   // Samma skärm och samma frysning vid lyft, men ett lyft efter att telefonen
@@ -399,11 +419,15 @@ function PausingScreen() {
     if (endedHandledRef.current) return;
     clearSessionCheckpoint().catch(() => {});
     // En övergiven delad paus stänger dörren (värd) eller kliver ur (gäst),
-    // utan att påstå någon längd — pausen sparas ju inte.
+    // utan att påstå någon längd — pausen sparas ju inte. Utom i lådläget:
+    // telefonen kan redan ligga i lådan, och lådans paus stänger bokföringen
+    // själv när den slutar.
     const shared = sharedRef.current;
-    if (shared?.role === 'host') closePauseInvites(shared.id, null);
-    else if (shared?.role === 'guest') finishPauseInvite(shared.id, null);
-    if (!isSleep) reportGlobalPause('finished');
+    if (!podModeRef.current) {
+      if (shared?.role === 'host') closePauseInvites(shared.id, null);
+      else if (shared?.role === 'guest') finishPauseInvite(shared.id, null);
+      if (!isSleep) reportGlobalPause('finished');
+    }
     dispatch({ type: 'RESET' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -460,6 +484,8 @@ function PausingScreen() {
 
         const down = isFaceDown(g);
         if (down === null) return;
+        // I lådläget är det lådans paus: appens klocka ska inte gå.
+        if (podModeRef.current) return;
 
         // Råvärdet, utan stabilitetsfönster — det är det AppState-lyssnaren
         // nedan måste gå på i det ögonblick appen lämnas.
@@ -570,6 +596,7 @@ function PausingScreen() {
       }
       if (leaveDecidedRef.current) return;
       leaveDecidedRef.current = true;
+      if (podModeRef.current) return;
 
       const faceDown = rawFaceDownRef.current;
       const s = assessStillness(motionWindowRef.current, Date.now());
@@ -619,7 +646,8 @@ function PausingScreen() {
     if (!user?.id || isSleep) return;
     const uid = user.id;
     if (!isNightHours()) setPausingFlag(uid, true);
-    return () => { setPausingFlag(uid, false); };
+    // Har lådan tagit över äger servern flaggan (record_box_session_start).
+    return () => { if (!podTookOverRef.current) setPausingFlag(uid, false); };
   }, [user?.id, isSleep]);
 
   // Flaggans utgångsdatum följer klockan (supabase/pausing_flag.sql): går den
@@ -954,6 +982,94 @@ function PausingScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ── Lådan tar över ──
+  // Knappen syns bara för den som har en tagg, och bara innan telefonens
+  // klocka gått: efter det finns en paus i telefonen att spara.
+  useEffect(() => {
+    if (isSleep || pauseType === 'regulate') return;
+    fetchMyTags().then(t => setHasPod(!!t && t.length > 0)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Senaste värdena åt lyssnare som monterats en gång.
+  const elapsedMsRef = useRef(elapsedMs);
+  elapsedMsRef.current = elapsedMs;
+  const finishPauseRef = useRef(finishPause);
+  finishPauseRef.current = finishPause;
+
+  /** Appens paus kliver åt sidan: ingen rad, ingen bokföring — lådan gör det. */
+  const leaveForPod = (mode: 'started' | 'saved', explicit: boolean) => {
+    if (podTookOverRef.current) return;
+    podTookOverRef.current = true;
+    endedHandledRef.current = true;
+    track('pause_handed_to_pod', { explicit, shared_role: sharedRef.current?.role ?? null });
+    clearSessionCheckpoint().catch(() => {});
+    setPodMode(mode);
+    setTimeout(() => {
+      dispatch({ type: 'RESET' });
+      router.replace('/(tabs)' as never);
+    }, 2500);
+  };
+
+  const enterPodMode = async () => {
+    setPodMode('place');
+    // En checkpoint från första sekunden hade återuppstått som en paus om
+    // appen dör medan telefonen ligger i lådan.
+    clearSessionCheckpoint().catch(() => {});
+    const shared = sharedRef.current;
+    track('pod_handoff_started', { shared_role: shared?.role ?? null });
+    const ok = await startPodHandoff(shared?.id ?? null, shared?.role ?? null);
+    if (!ok) {
+      setPodMode(null);
+      Alert.alert("Couldn't reach your Pod", 'Check your connection and try again.');
+    }
+  };
+
+  const leavePodMode = () => {
+    track('pod_handoff_cancelled', { stage: podModeRef.current });
+    setPodMode(null);
+    cancelPodHandoff();
+  };
+
+  // Följ lådan medan telefonen är på väg in. Servern hör av lådan när taggen
+  // läses (box-tag) och när locket stängs (startnotisen).
+  useEffect(() => {
+    if (podMode !== 'place' && podMode !== 'close') return;
+    let alive = true;
+    const tick = async () => {
+      const h = await fetchPodHandoff();
+      if (!alive || !h || (podModeRef.current !== 'place' && podModeRef.current !== 'close')) return;
+      if (h.startedAt !== null && h.startedAt >= h.createdAt - 1000) { leaveForPod('started', true); return; }
+      if (h.tagSeenAt !== null) setPodMode('close');
+      else if (Date.now() > h.expiresAt) setPodMode(null);
+    };
+    tick();
+    const id = setInterval(tick, 1500);
+    return () => { alive = false; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [podMode]);
+
+  // Utan knappen: har lådan startat en paus sedan den här skärmen öppnades,
+  // är det lådans paus. Hann appens klocka gå en minut sparas den delen som
+  // vanligt (och lådan lägger till sin tid i den delade pausen); annars
+  // kastas den.
+  useEffect(() => {
+    if (isSleep || pauseType === 'regulate') return;
+    const check = async () => {
+      if (podModeRef.current || podTookOverRef.current || endedHandledRef.current) return;
+      const h = await fetchPodHandoff();
+      if (!h?.startedAt || h.startedAt < mountedAtRef.current - 60_000) return;
+      if (podModeRef.current || podTookOverRef.current || endedHandledRef.current) return;
+      if (elapsedMsRef.current >= 60_000) { finishPauseRef.current(); return; }
+      leaveForPod(h.endedAt !== null ? 'saved' : 'started', false);
+    };
+    const sub = AppState.addEventListener('change', next => { if (next === 'active') check(); });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const canHandToPod = hasPod && !isSleep && !isRegulate && !hasRestedRef.current;
+
   const titleText = isSleep ? 'Sleeping...' : isRegulate ? 'Regulate in progress...' : 'Pausing...';
   // Samma ord, samma röda knapp och samma håll för natten som för pausen —
   // att avsluta ska inte se ut som att börja. Bara skärmläsaren får veta
@@ -999,7 +1115,26 @@ function PausingScreen() {
 
       {/* Vilan: instruktionen ÄR gesten. Klockan syns kvar så det framgår
           att ingenting gått förlorat, bara stannat. */}
-      {state.phase === 'respite' && (
+      {/* Lådläget: lådans display i telefonen, ett steg i taget. */}
+      {podMode !== null && (
+        <View style={styles.lidOpenOverlay}>
+          <Text style={styles.restTitle}>{POD_COPY[podMode].title}</Text>
+          <Text style={styles.lidOpenSubtitle}>{POD_COPY[podMode].line}</Text>
+          {(podMode === 'place' || podMode === 'close') && (
+            <TouchableOpacity
+              onPress={leavePodMode}
+              hitSlop={12}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              style={styles.podLink}
+            >
+              <Text style={styles.podLinkText}>Pause with the phone instead</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {state.phase === 'respite' && podMode === null && (
         <View style={styles.lidOpenOverlay}>
           <Text style={styles.restTitle}>PUT PHONE{'\n'}FACE DOWN</Text>
           <Text style={styles.restTimer}>{formatTime(seconds)}</Text>
@@ -1025,11 +1160,32 @@ function PausingScreen() {
           >
             <Text style={styles.doneText}>{finishLabel}</Text>
           </HoldToStartButton>
+          {canHandToPod && (
+            <TouchableOpacity
+              onPress={enterPodMode}
+              hitSlop={12}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityHint="Your Pod takes over this pause"
+              style={styles.podLink}
+            >
+              <Text style={styles.podLinkText}>I&apos;m pausing with my Pod</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
     </View>
   );
 }
+
+// Lådans display, i lådans ord (firmware v8: HI, <NAMN> → locket → bocken).
+// Rubrikerna i versaler som PUT PHONE FACE DOWN; raderna tre till fyra ord.
+const POD_COPY = {
+  place:   { title: 'PUT PHONE\nIN POD',     line: 'Screen up, tag down.' },
+  close:   { title: 'CLOSE\nTHE LID',        line: 'Your Pod found you.' },
+  started: { title: 'PAUSING IN\nYOUR POD',  line: 'See you after.' },
+  saved:   { title: 'YOUR POD\nTOOK OVER',   line: 'The pause is saved there.' },
+} as const;
 
 const makeStyles = (Palette: AppPalette) => StyleSheet.create({
   container: {
@@ -1120,6 +1276,8 @@ const makeStyles = (Palette: AppPalette) => StyleSheet.create({
     letterSpacing: 1,
     lineHeight: 38,
   },
+  podLink: { marginTop: 8, paddingVertical: 6 },
+  podLinkText: { fontSize: 15, fontWeight: '600', color: Palette.hue, textAlign: 'center' },
   restTimer: {
     fontSize: 40,
     fontWeight: 'bold',

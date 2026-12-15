@@ -1,7 +1,10 @@
 import { FontAwesome5 } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { AppState, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView,
+  StyleSheet, Text, TextInput, TouchableOpacity, View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PodBoxIcon } from '../components/pod-box-icon';
 import { PodInGlow } from '../components/pod-glow';
@@ -9,6 +12,8 @@ import { roomShell, ScreenBackground } from '../components/screen-background';
 import { AppPalette, Radius, Spacing } from '../constants/appTheme';
 import { useBLEControl } from '../context/BLEContext';
 import { RoomProvider, usePalette } from '../contexts/ThemeContext';
+import { track } from '../lib/analytics';
+import { BOX_NAME_MAX, fetchMyBoxes, type MyBox, renameBox } from '../lib/boxes';
 
 /**
  * Hör till **pause-rummet**, se ROOMS i constants/appTheme.ts.
@@ -103,6 +108,18 @@ function PodNetworkScreen() {
     return () => clearTimeout(t);
   }, [isConnected]);
 
+  // Lådans namn (supabase/box_names.sql), när lådan sagt vem den är.
+  const [myBox, setMyBox] = useState<MyBox | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  useEffect(() => {
+    if (!serverBoxId) { setMyBox(null); return; }
+    let alive = true;
+    fetchMyBoxes().then(boxes => {
+      if (alive) setMyBox(boxes?.find(b => b.id === serverBoxId) ?? null);
+    });
+    return () => { alive = false; };
+  }, [serverBoxId]);
+
   // Ett läge, ett svar. Det första i kedjan som inte stämmer är det som står
   // stort — Bluetooth före lådan, lådan före Wi-Fi.
   const state =
@@ -144,8 +161,12 @@ function PodNetworkScreen() {
     : { value: 'Needed', tone: 'unknown' };
 
   const btBlocked = bluetoothProblem !== null && !isConnected;
+  // Lådans namn i stället för dess id, och raden döper om den — men bara en
+  // låda man är en av (registrerat en tagg i, eller pausat i). En främmande
+  // låda i närheten visar sitt id och går inte att döpa.
+  const podLabel = myBox?.name ?? serverBoxId;
   const pod: { value: string; tone: Tone } =
-    isConnected ? { value: serverBoxId ? `Connected · ${serverBoxId}` : 'Connected', tone: 'ok' }
+    isConnected ? { value: podLabel ? `Connected · ${podLabel}` : 'Connected', tone: 'ok' }
     : btBlocked ? { value: '—', tone: 'unknown' }
     : isScanning ? { value: 'Searching…', tone: 'unknown' }
     : { value: 'Not nearby', tone: 'warn' };
@@ -200,7 +221,8 @@ function PodNetworkScreen() {
         {/* Kedjan. Det första som inte fungerar är det man åtgärdar. */}
         <View style={styles.panel}>
           <StatusRow styles={styles} Palette={Palette} icon="bluetooth-b" brand label="Bluetooth" {...bt} />
-          <StatusRow styles={styles} Palette={Palette} icon="box" pod label="Pod" {...pod} />
+          <StatusRow styles={styles} Palette={Palette} icon="box" pod label="Pod" {...pod}
+            onPress={isConnected && myBox ? () => setRenaming(true) : undefined} />
           <StatusRow styles={styles} Palette={Palette} icon="wifi" label="Wi-Fi" {...wifi}
             onPress={() => router.push('/pod-wifi' as never)}
             last={batteryPercent === null && queued === 0} />
@@ -233,7 +255,81 @@ function PodNetworkScreen() {
           </TouchableOpacity>
         )}
       </View>
+
+      {myBox && (
+        <RenameSheet
+          visible={renaming}
+          box={myBox}
+          styles={styles}
+          Palette={Palette}
+          onClose={() => setRenaming(false)}
+          onSaved={name => { setMyBox({ ...myBox, name, named: true }); setRenaming(false); }}
+        />
+      )}
     </ScrollView>
+  );
+}
+
+/** Byt lådans namn. Tomt ger tillbaka förvalet (*PausePod*). */
+function RenameSheet({
+  visible, box, styles, Palette, onClose, onSaved,
+}: {
+  visible: boolean;
+  box: MyBox;
+  styles: ReturnType<typeof makeStyles>;
+  Palette: AppPalette;
+  onClose: () => void;
+  onSaved: (name: string) => void;
+}) {
+  const [value, setValue] = useState(box.named ? box.name : '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (visible) { setValue(box.named ? box.name : ''); setError(null); }
+  }, [visible, box]);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const res = await renameBox(box.id, value);
+    setBusy(false);
+    if (!res.ok) { setError(res.message); return; }
+    track('pod_named', { from: 'pod_network' });
+    onSaved(res.name);
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="Close" />
+        <View style={styles.sheet}>
+          <Text style={styles.sheetTitle}>Name your Pod</Text>
+          <TextInput
+            style={styles.sheetInput}
+            value={value}
+            onChangeText={t => setValue(t.slice(0, BOX_NAME_MAX))}
+            placeholder="Kitchen, Bedroom…"
+            placeholderTextColor={Palette.textTertiary}
+            autoCapitalize="words"
+            autoFocus
+            maxLength={BOX_NAME_MAX}
+            returnKeyType="done"
+            onSubmitEditing={save}
+            accessibilityLabel="Pod name"
+          />
+          {!!error && <Text style={styles.sheetError}>{error}</Text>}
+          <TouchableOpacity
+            style={[styles.btn, styles.sheetBtn, busy && styles.btnBusy]}
+            onPress={save}
+            disabled={busy}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+          >
+            {busy ? <ActivityIndicator color={Palette.onAccent} /> : <Text style={styles.btnText}>Save</Text>}
+          </TouchableOpacity>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 
@@ -322,6 +418,21 @@ const makeStyles = (Palette: AppPalette) => StyleSheet.create({
     flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '600', color: Palette.textPrimary,
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
+
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: Palette.scrim },
+  sheet: {
+    marginTop: 'auto', backgroundColor: Palette.modalSurface,
+    borderTopLeftRadius: Radius.xl, borderTopRightRadius: Radius.xl,
+    borderWidth: 1, borderColor: Palette.modalBorder,
+    padding: Spacing.xl, paddingBottom: Spacing.xl + 16, gap: Spacing.md,
+  },
+  sheetTitle: { fontSize: 20, fontWeight: '800', color: Palette.textPrimary },
+  sheetInput: {
+    backgroundColor: Palette.surface, borderRadius: Radius.md, borderWidth: 1, borderColor: Palette.ink08,
+    paddingVertical: 14, paddingHorizontal: 16, fontSize: 18, color: Palette.textPrimary,
+  },
+  sheetError: { fontSize: 14, color: Palette.danger },
+  sheetBtn: { marginTop: 4 },
 
   btn: {
     marginTop: 28, backgroundColor: Palette.accent, borderRadius: Radius.pill,
