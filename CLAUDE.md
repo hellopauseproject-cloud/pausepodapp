@@ -601,7 +601,10 @@ december 2026, på begäran), före det sociala steget och bara när lådan är 
 (`POD_LIVE`). *Got a PausePod?*: lådsidans ritade låda spelar ritualen i en
 slinga och hälsar med namnet från namnsteget, och tre rader — *A tag on your
 phone.* · *Phone in, lid on.* · *The pause saves itself.* *Set it up* öppnar
-lådsidans inställning (`/pod?tab=setup`) ovanpå introduktionen; tillbaka
+*Pod and Wi-Fi* ([app/pod-network.tsx](app/pod-network.tsx)) ovanpå
+introduktionen — Bluetooth, lådan och dess WiFi, det en ny låda behöver
+först (på begäran; lådsidans animerade inställning visar bara hur).
+Bluetooth-frågan kommer alltså där, och bara för den som trycker. Tillbaka
 därifrån står *Next →*. *Not yet* går vidare. v7:s
 [step-box.tsx](components/intro/step-box.tsx), målsteget och kvittot ligger
 kvar som oanvända filer.

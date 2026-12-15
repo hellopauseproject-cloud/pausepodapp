@@ -16,8 +16,11 @@ import { IntroStep, useIntroStyles } from './intro-chrome';
  * samma ritade låda som på lådsidan (app/pod.tsx) spelar ritualen i en
  * slinga. Lådan hälsar med namnet från namnsteget.
  *
- * *Set it up* öppnar lådsidans inställning ovanpå introduktionen, och
- * tillbaka därifrån står man kvar här med *Next →*. *Not yet* går vidare.
+ * *Set it up* öppnar *Pod and Wi-Fi* (app/pod-network.tsx) ovanpå
+ * introduktionen — där hittar appen lådan över Bluetooth och ställer in
+ * dess WiFi, vilket är det första en ny låda behöver. Inte lådsidans
+ * animerade inställning: den visar hur, men gör ingenting. Tillbaka därifrån
+ * står man kvar här med *Next →*. *Not yet* går vidare.
  * Visas bara när lådan är ute (`POD_LIVE` i lib/podLaunch.ts).
  */
 
@@ -80,7 +83,7 @@ export function StepPod({ name, onNext, onBack }: { name: string; onNext: () => 
   const openSetup = () => {
     track('intro_pod_setup_opened');
     leftForSetup.current = true;
-    router.push('/pod?tab=setup' as never);
+    router.push('/pod-network' as never);
   };
 
   return (
