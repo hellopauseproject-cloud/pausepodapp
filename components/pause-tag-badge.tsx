@@ -15,8 +15,9 @@ import Svg, { Circle, Defs, LinearGradient, RadialGradient, Rect, Stop } from 'r
 
 /**
  * Pause-taggen sedd rakt framifrån: samma dekal som lådsidan ritar
- * ([lib/podBoxArt.ts](../lib/podBoxArt.ts), `tag`) — ljus kant, marinblå
- * skiva, pausens två streck. Ändras dekalen där ska den ändras här.
+ * ([lib/podBoxArt.ts](../lib/podBoxArt.ts), `tag`) — en kvadrat med lätt
+ * rundade hörn (20 × 20 mm i verkligheten), ljus kant, marinblå yta, pausens
+ * två streck. Ändras dekalen där ska den ändras här.
  *
  * Används av [app/pair.tsx](../app/pair.tsx) som kvittot på skanningen:
  * taggen poppar fram och en bock landar i hörnet, så att man ser *vad* man
@@ -58,6 +59,10 @@ export function PauseTagBadge({ size = 120, checked }: { size?: number; checked:
   const halo = size * 1.5;
   const badge = Math.round(size * 0.34);
   const bar = { w: size * 0.12, h: size * 0.36, r: size * 0.04 };
+  // Kvadratisk som den riktiga taggen (20 × 20 mm, hörnen 2,5 mm):
+  // ljus kant och marinblå yta, samma proportioner som i lib/podBoxArt.ts.
+  const corner = size * 0.125;
+  const rim = size * 0.045;
 
   return (
     <View style={{ width: halo, height: halo, alignItems: 'center', justifyContent: 'center' }}>
@@ -95,12 +100,12 @@ export function PauseTagBadge({ size = 120, checked }: { size?: number; checked:
               <Stop offset="1" stopColor="#5e9de6" />
             </LinearGradient>
           </Defs>
-          <Circle cx={size / 2} cy={size / 2} r={size / 2} fill="url(#ptbRim)" />
-          <Circle cx={size / 2} cy={size / 2} r={size * 0.46} fill="url(#ptbDisc)" />
-          <Circle cx={size / 2} cy={size / 2} r={size * 0.34} fill="url(#ptbInner)" />
+          <Rect x={0} y={0} width={size} height={size} rx={corner} fill="url(#ptbRim)" />
+          <Rect x={rim} y={rim} width={size - rim * 2} height={size - rim * 2} rx={corner - rim * 0.7} fill="url(#ptbDisc)" />
+          <Circle cx={size / 2} cy={size / 2} r={size * 0.4} fill="url(#ptbInner)" />
           <Rect x={size / 2 - bar.w * 1.6} y={size / 2 - bar.h / 2} width={bar.w} height={bar.h} rx={bar.r} fill="url(#ptbBar)" />
           <Rect x={size / 2 + bar.w * 0.6} y={size / 2 - bar.h / 2} width={bar.w} height={bar.h} rx={bar.r} fill="url(#ptbBar)" />
-          <Circle cx={size / 2} cy={size / 2} r={size * 0.46} fill="none" stroke="#8cbcff" strokeWidth={1} strokeOpacity={0.45} />
+          <Rect x={rim} y={rim} width={size - rim * 2} height={size - rim * 2} rx={corner - rim * 0.7} fill="none" stroke="#8cbcff" strokeWidth={1} strokeOpacity={0.45} />
         </Svg>
       </Animated.View>
 

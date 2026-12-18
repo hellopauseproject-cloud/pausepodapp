@@ -231,40 +231,48 @@ export function buildPodBoxArt(): Art {
     phone.push({ d: pathOf(ellipseInPlane(top(top0 + 1.5), cx, cz, 5)), fill: '#0b0d11', stroke: '#6b737d', sw: 0.8 });
     phone.push({ d: pathOf(ellipseInPlane(top(top0 + 1.5), cx - 1.2, cz + 1.4, 1.4)), fill: '#9fb4d8', opacity: 0.5 });
   }
-  // Pause-taggen: en rund dekal i appikonens stil — pausens två streck som
-  // upplyst glas, ljusa upptill och djupare nedtill, med ett sken bakom, på
-  // en navy som mörknar nedåt (assets/images/icon.png).
+  // Pause-taggen: en kvadratisk dekal, 20 × 20 mm med lätt rundade hörn, i
+  // appikonens stil — pausens två streck som upplyst glas, ljusa upptill och
+  // djupare nedtill, med ett sken bakom, på en navy som mörknar nedåt
+  // (assets/images/icon.png). Den var rund (Ø 28) och är kvadratisk som den
+  // riktiga taggen. Ändras den ska PauseTagBadge följa med.
   // Längst ner på telefonen: kameran sitter i `x0`-änden, som är toppen.
+  // Mitten 16 mm från nederkanten (CAD:ens `tagFromBottom`), alltså kanten
+  // 6 mm innanför.
   const tagC = { x: P.x1 - TAG_FROM_BOTTOM, z: (P.z0 + P.z1) / 2 };
   const tz = top0 + 0.5;
-  // Dekalens skala. Den ritades med radien 16,3 (kanten), men mitten sitter
-  // 16 mm från telefonens nederkant (CAD:ens `tagFromBottom`), så den stack
-  // ut över kanten. Med 0,85 är kanten 13,9 — knappt 2 mm innanför.
+  /** Halva sidan (kanten), och hörnens radie. */
+  const TAG_HALF = 10;
+  const TAG_R = 2.5;
+  // Strecken: samma mått som när dekalen var rund (skalan 0,85 då).
   const TK = 0.85;
+  const sq = (y: number, half: number, r: number, dx = 0, dz = 0) =>
+    pathOf(roundedFace(top(y), tagC.x + dx - half, tagC.x + dx + half, tagC.z + dz - half, tagC.z + dz + half, [r, r, r, r]));
   const bar = (x0: number, x1: number, grow = 0) =>
     pathOf(roundedFace(top(tz + 0.1), x0 - grow, x1 + grow, tagC.z - 7.5 * TK - grow, tagC.z + 7.5 * TK + grow, [1.8 * TK + grow, 1.8 * TK + grow, 1.8 * TK + grow, 1.8 * TK + grow]));
   // Dekalen är ett eget lager (`tag`), så att den kan klistras på i scenen.
+  const inner = TAG_HALF - 0.9;
   const tag: Prim[] = [
-    { d: pathOf(ellipseInPlane(top(top0 + 0.4), tagC.x + 0.8 * TK, tagC.z - 1.2 * TK, 16.5 * TK)), fill: '#000', opacity: 0.35 },
+    { d: sq(top0 + 0.4, TAG_HALF + 0.3, TAG_R + 0.3, 0.7, -1), fill: '#000', opacity: 0.35 },
     // En ljus kant runt dekalen, så att den syns mot den mörka glasryggen.
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 16.3 * TK)), fill: lin('pbTagRim', project(tagC.x, tz, tagC.z + 16 * TK), project(tagC.x, tz, tagC.z - 16 * TK), [[0, '#f4f8ff'], [1, '#9fb3cf']]) },
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15 * TK)), fill: lin('pbTag', project(tagC.x, tz, tagC.z + 15 * TK), project(tagC.x, tz, tagC.z - 15 * TK), [[0, '#2b4b98'], [0.55, '#1a3172'], [1, '#0b1636']]) },
+    { d: sq(tz, TAG_HALF, TAG_R), fill: lin('pbTagRim', project(tagC.x, tz, tagC.z + TAG_HALF), project(tagC.x, tz, tagC.z - TAG_HALF), [[0, '#f4f8ff'], [1, '#9fb3cf']]) },
+    { d: sq(tz, inner, TAG_R - 0.6), fill: lin('pbTag', project(tagC.x, tz, tagC.z + inner), project(tagC.x, tz, tagC.z - inner), [[0, '#2b4b98'], [0.55, '#1a3172'], [1, '#0b1636']]) },
     // PAUSE-glöden bakom strecken.
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 11 * TK)), fill: rad('pbTagGlow', project(tagC.x, tz, tagC.z), 11 * TK, 4 * TK, [[0, '#4f86c6', 0.75], [1, '#4f86c6', 0]]) },
+    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, inner - 0.2)), fill: rad('pbTagGlow', project(tagC.x, tz, tagC.z), inner - 0.2, 4 * TK, [[0, '#4f86c6', 0.75], [1, '#4f86c6', 0]]) },
     // Strecken: ett mjukt sken runt, sedan glaset.
     { d: bar(tagC.x - 6 * TK, tagC.x - 2 * TK, 1.4 * TK), fill: '#9fd0ff', opacity: 0.22 },
     { d: bar(tagC.x + 2 * TK, tagC.x + 6 * TK, 1.4 * TK), fill: '#9fd0ff', opacity: 0.22 },
     { d: bar(tagC.x - 6 * TK, tagC.x - 2 * TK), fill: lin('pbTagBar', project(tagC.x, tz, tagC.z + 7.5 * TK), project(tagC.x, tz, tagC.z - 7.5 * TK), [[0, '#e6f2ff'], [0.45, '#a6d0ff'], [1, '#5e9de6']]) },
     { d: bar(tagC.x + 2 * TK, tagC.x + 6 * TK), fill: 'url(#pbTagBar)' },
-    { d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, 15 * TK)), stroke: '#8cbcff', sw: 0.5, opacity: 0.45 },
+    { d: sq(tz, inner, TAG_R - 0.6), stroke: '#8cbcff', sw: 0.5, opacity: 0.45 },
   ];
-  // Skenet på dekalens plats när kameran visar den: fyllda ellipser staplade
+  // Skenet på dekalens plats när kameran visar den: fyllda former staplade
   // på varandra och inte en radiell toning — en utdragen radiell toning
   // ritades inte av react-native-svg. Där de överlappar, i mitten, är skenet
   // starkast. Utan dekal visar det var den ska sitta; med dekal ligger den
   // ovanpå skenet (eget lager i scenen) och bleks inte.
   const tagGlow: Prim[] = Array.from({ length: 18 }, (_, i) => ({
-    d: pathOf(ellipseInPlane(top(tz), tagC.x, tagC.z, (17 + i * 0.6) * TK)),
+    d: sq(tz, TAG_HALF + 1.5 + i * 0.5, TAG_R + 1.5 + i * 0.5),
     fill: '#8cc4ff',
     opacity: 0.035,
   }));

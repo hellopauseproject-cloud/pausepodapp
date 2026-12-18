@@ -107,10 +107,11 @@ const REGION = {
  * vänsterkanten och rullas fast mot högerkanten. Talen är i dekallagrets
  * enheter: dekalen spänner över `STICKER_X0`–`STICKER_X1` i sin ruta.
  */
-// Dekalens kanter i sin ruta (56 bred, mitten 28): radien 13,9 i lådans
-// enheter blir ±14,7 på skärmen (`TK` i lib/podBoxArt.ts).
-const STICKER_X0 = 13;
-const STICKER_X1 = 43;
+// Dekalens kanter i sin ruta (56 bred, mitten 28): den kvadratiska dekalen,
+// halva sidan 10 i lådans enheter, blir ±13,4 på skärmen med den sneda
+// projektionen (10 + KX · 10, `TAG_HALF` i lib/podBoxArt.ts).
+const STICKER_X0 = 14.6;
+const STICKER_X1 = 41.4;
 /** Hur högt den hålls innan den tar i, och hur böjd den lösa delen är. */
 const STICKER_LIFT = -10;
 const STICKER_BEND = 62;
