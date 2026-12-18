@@ -4,8 +4,9 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -32,7 +33,6 @@ import {
   previewTagPairing,
   setPendingPairCode,
 } from '../lib/tagPairing';
-import DismissKeyboardView from './components/DismissKeyboardView';
 
 /**
  * Koppla en Pause-tagg till kontot.
@@ -163,9 +163,43 @@ function PairScreen() {
     else router.replace('/(tabs)' as never);
   };
 
+  // Sidan står still tills tangentbordet kommer upp; då får den rulla, med
+  // tangentbordets höjd som luft nertill, och rullar ner så att fältet och
+  // knappen står ovanför tangenterna. KeyboardAvoidingView räckte inte: med
+  // `edgeToEdgeEnabled` gör den ingenting på Android, och på iOS krympte den
+  // bara en sida som inte rullar, så fältet låg kvar under tangenterna.
+  // Samma höjd ur `Keyboard`-händelserna som circle-chat.tsx.
+  const scrollRef = useRef<ScrollView>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, e => setKeyboardHeight(e.endCoordinates.height));
+    const hide = Keyboard.addListener(hideEvt, () => setKeyboardHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  useEffect(() => {
+    if (keyboardHeight <= 0) return;
+    const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+    return () => clearTimeout(t);
+  }, [keyboardHeight]);
+  const keyboardPad = keyboardHeight > 0
+    ? keyboardHeight + 16 + (Platform.OS === 'android' ? insets.bottom : 0)
+    : 0;
+
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <DismissKeyboardView style={[styles.container, { paddingTop: Math.max(70, insets.top + 8) }]}>
+    <ScrollView
+      ref={scrollRef}
+      style={{ flex: 1 }}
+      contentContainerStyle={[
+        styles.container,
+        { paddingTop: Math.max(70, insets.top + 8), paddingBottom: keyboardPad },
+      ]}
+      scrollEnabled={keyboardHeight > 0}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      showsVerticalScrollIndicator={false}
+    >
         <TouchableOpacity
           style={styles.backBtn}
           onPress={leave}
@@ -291,8 +325,7 @@ function PairScreen() {
             />
           </View>
         )}
-      </DismissKeyboardView>
-    </KeyboardAvoidingView>
+    </ScrollView>
   );
 }
 
@@ -371,7 +404,7 @@ function PrimaryButton({
 const makeStyles = (Palette: AppPalette) =>
   StyleSheet.create({
     container: {
-      flex: 1,
+      flexGrow: 1,
       backgroundColor: 'transparent',
       paddingHorizontal: Spacing.xl,
     },
